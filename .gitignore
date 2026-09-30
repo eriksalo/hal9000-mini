@@ -1,0 +1,35 @@
+# PlatformIO
+.pio/
+.pioenvs/
+.piolibdeps/
+
+# IDE
+.vscode/
+.idea/
+
+# Build artifacts
+*.o
+*.obj
+*.elf
+*.bin
+*.hex
+
+# Secrets (API keys, passwords)
+include/secrets.h
+xiao_camera/include/secrets.h
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+.venv/
+venv/
+__pycache__/
+node_modules/
+.env
+.env.*
+nul
+piper_server/venv/Lib/site-packages/certifi/cacert.pem
+piper_server/venv/Lib/site-packages/pip/_vendor/certifi/cacert.pem
