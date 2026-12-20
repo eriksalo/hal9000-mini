@@ -33,3 +33,7 @@ node_modules/
 nul
 piper_server/venv/Lib/site-packages/certifi/cacert.pem
 piper_server/venv/Lib/site-packages/pip/_vendor/certifi/cacert.pem
+
+# Firmware build tree and images
+firmware/.build/
+firmware/out/

@@ -1,5 +1,21 @@
 # HAL 9000 Mini
 
+A printed scale model of HAL built around a Waveshare ESP32-S3-Touch-AMOLED-1.75.
+
+**Current direction (Dec 2026):** the board is a thin client. It runs xiaozhi-esp32 firmware
+(wake word, echo cancellation, Opus audio over WebSocket) and talks to the same HAL brain as
+the big HAL, running headless in a container (`backend_pipecat/hal_headless.py` in the
+[hal9000](https://github.com/eriksalo/hal9000) repo). See [firmware/](firmware/README.md)
+and [docs/plan.md](docs/plan.md).
+
+Everything below this line, and the PlatformIO project in `src/`, `include/` and
+`xiao_camera/`, is the original tap-to-talk firmware. It is kept for reference and is no
+longer the plan.
+
+---
+
+# Original firmware (legacy)
+
 A miniature HAL 9000 AI companion using ESP32-S3 hardware with cloud-based voice processing.
 
 ## Hardware
