@@ -17,18 +17,17 @@ The brain never runs on the big HAL's Pi. The mini has its own copy of the perso
 
 - Headless brain, container image, device endpoint, pairing, tested with a simulated device
   (`backend_pipecat/scripts/device_sim.py`) including a real conversation through the container.
-- Firmware build pipeline (`firmware/build.sh`).
+- Firmware build pipeline (`firmware/build.sh`); board flashed, on WiFi, paired, wakes and reaches HAL.
+- Round-screen text layout.
+- HAL's eye and the "Hello, HAL" wake phrase are written and build; see firmware/README.md.
 
 ## To do
 
-1. Flash the board, pair it, hold a conversation (bare board on the desk).
+1. Check the eye and "Hello, HAL" on the device; tune frame rate and wake threshold.
 2. Speaker on the board's header; check echo cancellation and barge-in at real volume.
-3. HAL's eye: a display class in the firmware that draws from the `hal_eye` stream
-   (port of `hal9000/esp32_display/src/main.cpp`, LVGL 8 at 480 px, to LVGL 9 at 466 px).
-4. "Hello, HAL" wake word on the device.
-5. Cloudflare Tunnel hostname pointing at the device port (8090 only), then rebuild or
+3. Cloudflare Tunnel hostname pointing at the device port (8090 only), then rebuild or
    re-point the device at it.
-6. Case: mic channels from the rear mics to the front grille, sealed speaker chamber.
+4. Case: mic channels from the rear mics to the front grille, sealed speaker chamber.
 
 ## Mechanical notes
 

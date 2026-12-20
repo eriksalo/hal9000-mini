@@ -24,10 +24,13 @@ HAL_OTA_URL=http://<hal-host>:8090/xiaozhi/ota/ ./build.sh     # add --dry-run t
 (`https://<host>/xiaozhi/ota/`) once there is one, so the mini works off the home network.
 It can also be changed later on the device's WiFi setup page without reflashing.
 
+The build writes three images to `out/`; copy them to `out/` on the PC that flashes.
+
 ## Flash
 
 ```powershell
-.\flash.ps1 -Port COM7
+.\flash.ps1          # update app + assets, keeps WiFi settings and pairing
+.\flash.ps1 -Full    # first flash of a new board (erases its settings)
 ```
 
 ## First boot
@@ -35,12 +38,15 @@ It can also be changed later on the device's WiFi setup page without reflashing.
 1. The device opens a WiFi hotspot; join it and give it your WiFi.
 2. It asks HAL for settings. HAL does not know it yet, so the device shows a six-digit code.
 3. Type the code into the Devices panel of HAL's dashboard (`http://<hal-host>:8080`).
-4. The device receives the WebSocket URL and token and is ready: say the wake word.
+4. The device receives the WebSocket URL and token and is ready: say "Hello, HAL".
 
-## Not done yet
+## What we change in upstream
 
-- The eye. Stock firmware shows its own emoji face. The server already sends the eye stream
-  to firmware that announces `features.hal_eye` in its hello; the display class that draws
-  HAL's eye from it is still to be written.
-- The wake word is the stock "Hi, ESP". "Hello, HAL" needs either ESP-SR's custom phrase
-  (`CONFIG_USE_CUSTOM_WAKE_WORD`) or a trained model.
+- **The eye** (`board/hal_eye.cc`): HAL's lens, drawn procedurally into a full-screen image and
+  driven by the `hal_eye` messages headless HAL sends to firmware that announces
+  `features.hal_eye`. It replaces the stock emoji face. A port of the big HAL's display
+  (`hal9000/esp32_display/src/main.cpp`): same looks per state and emotion.
+- **Text**: only system messages (pairing code, WiFi setup, upgrades) and unusual statuses are
+  shown, laid out to fit the round panel. No subtitles.
+- **Wake word**: the phrase "hello hal", recognized on the device by ESP-SR MultiNet
+  (`HAL_WAKE_PHRASE`, `HAL_WAKE_THRESHOLD`; `HAL_WAKE_WORD=hiesp` goes back to "Hi, ESP").
