@@ -20,7 +20,7 @@ index 06e9904..f5e3871 100644
          } else if (strcmp(type->valuestring, "custom") == 0) {
              auto payload = cJSON_GetObjectItem(root, "payload");
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc
-index ab96681..92225e4 100644
+index ab96681..844c575 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc
 @@ -18,6 +18,10 @@
@@ -82,6 +82,8 @@ index ab96681..92225e4 100644
 +                lv_obj_set_style_bg_opa(bottom_bar_, LV_OPA_70, 0);
 +                lv_obj_set_style_text_color(chat_message_label_, lv_color_white(), 0);
 +            }
++            // No WiFi/battery icon bar: nothing sits on top of the eye.
++            lv_obj_add_flag(top_bar_, LV_OBJ_FLAG_HIDDEN);
 +            hal_eye_ready_ = true;
 +        }
          lv_display_add_event_cb(display_, rounder_event_cb, LV_EVENT_INVALIDATE_AREA, NULL);
@@ -109,8 +111,8 @@ index ab96681..92225e4 100644
 +        }
 +    }
 +
-+    // In everyday states the eye says it all; the status line and icons only
-+    // appear when something needs reading (connecting, setup, errors).
++    // In everyday states the eye says it all; the status line only appears
++    // when something needs reading (connecting, setup, errors).
 +    virtual void SetStatus(const char* status) override {
 +        SpiLcdDisplay::SetStatus(status);
 +        if (!hal_eye_ready_ || status == nullptr) {
@@ -122,10 +124,8 @@ index ab96681..92225e4 100644
 +        DisplayLockGuard lock(this);
 +        if (everyday) {
 +            lv_obj_add_flag(status_bar_, LV_OBJ_FLAG_HIDDEN);
-+            lv_obj_add_flag(top_bar_, LV_OBJ_FLAG_HIDDEN);
 +        } else {
 +            lv_obj_remove_flag(status_bar_, LV_OBJ_FLAG_HIDDEN);
-+            lv_obj_remove_flag(top_bar_, LV_OBJ_FLAG_HIDDEN);
 +        }
 +    }
 +
