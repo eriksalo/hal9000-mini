@@ -20,7 +20,7 @@ index 06e9904..f5e3871 100644
          } else if (strcmp(type->valuestring, "custom") == 0) {
              auto payload = cJSON_GetObjectItem(root, "payload");
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc
-index ab96681..4368ce4 100644
+index ab96681..92225e4 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc
 @@ -18,6 +18,10 @@
@@ -143,6 +143,18 @@ index ab96681..4368ce4 100644
  };
  
  class CustomBacklight : public Backlight {
+@@ -159,8 +259,9 @@ private:
+         power_save_timer_->OnExitSleepMode([this]() {
+             GetDisplay()->SetPowerSaveMode(false);
+             GetBacklight()->RestoreBrightness(); });
+-        power_save_timer_->OnShutdownRequest([this](){ 
+-            pmic_->PowerOff(); });
++        // HAL mini: never power off when idle. HAL is always on (and on USB power);
++        // the stock five-minute shutdown would also take the device off the network.
++        // The idle dimming above stays: it is kind to the AMOLED.
+         power_save_timer_->SetEnabled(true);
+     }
+ 
 diff --git a/main/protocols/protocol.cc b/main/protocols/protocol.cc
 index 7383081..61e8c46 100644
 --- a/main/protocols/protocol.cc
