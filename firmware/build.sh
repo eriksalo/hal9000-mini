@@ -40,6 +40,11 @@ fi
 run git -C "$src" fetch -q --depth 1 origin "$UPSTREAM_COMMIT"
 run git -C "$src" checkout -q --force FETCH_HEAD
 
+# Our changes to upstream sources (the checkout above discarded any earlier ones).
+for patch in "$here"/patches/*.patch; do
+    run git -C "$src" apply --whitespace=nowarn "$patch"
+done
+
 # Overlay: our build variant of the stock board.
 overlay="$src/main/boards/$BOARD/hal-mini.json"
 echo "+ write $overlay"

@@ -8,6 +8,7 @@ HAL (`backend_pipecat/hal_headless.py` in the `hal9000` repo).
 |---|---|
 | `upstream.env` | Upstream repo, pinned commit, ESP-IDF Docker image, board |
 | `hal-mini.json` | Our build variant of the stock board (device AEC on, OTA URL set) |
+| `patches/` | Our changes to upstream sources (round-screen layout), applied on every build |
 | `build.sh` | Fetches upstream, applies the overlay, builds in Docker, writes `out/hal-mini-<commit>.bin` |
 | `flash.ps1` | Flashes that image over USB from Windows with PlatformIO's esptool |
 
