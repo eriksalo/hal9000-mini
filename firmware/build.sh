@@ -7,9 +7,10 @@
 # Needs git and Docker (no local ESP-IDF). Environment:
 #   HAL_OTA_URL     required: where the device asks HAL for its settings
 #   HAL_WAKE_WORD   custom (a spoken phrase, below) | hiesp ("Hi, ESP") |
-#                   an ESP-SR model name | disabled                      (default custom)
+#                   an ESP-SR model name | disabled                      (default hiesp)
+#                   custom recognized nothing at all when tested on the device (Dec 2026)
 #   HAL_WAKE_PHRASE     the phrase, lower case words            (default "hello hal")
-#   HAL_WAKE_DISPLAY    how the phrase is shown                 (default "Hello, HAL")
+#   HAL_WAKE_DISPLAY    how the phrase is shown                 (default "Hi, ESP")
 #   HAL_WAKE_THRESHOLD  1-99, smaller is more sensitive         (default 20)
 #   HAL_BUILD_DIR   where the upstream checkout and build tree live (default ./.build)
 set -euo pipefail
@@ -19,9 +20,9 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source <(sed 's/[[:space:]]*#.*$//' "$here/upstream.env")
 
 HAL_OTA_URL="${HAL_OTA_URL:?set HAL_OTA_URL, e.g. http://<hal-host>:8090/xiaozhi/ota/}"
-HAL_WAKE_WORD="${HAL_WAKE_WORD:-custom}"
+HAL_WAKE_WORD="${HAL_WAKE_WORD:-hiesp}"
 HAL_WAKE_PHRASE="${HAL_WAKE_PHRASE:-hello hal}"
-HAL_WAKE_DISPLAY="${HAL_WAKE_DISPLAY:-Hello, HAL}"
+HAL_WAKE_DISPLAY="${HAL_WAKE_DISPLAY:-Hi, ESP}"
 HAL_WAKE_THRESHOLD="${HAL_WAKE_THRESHOLD:-20}"
 work="${HAL_BUILD_DIR:-$here/.build}"
 src="$work/xiaozhi-esp32"

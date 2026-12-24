@@ -21,6 +21,7 @@ namespace {
 constexpr float kTau = 6.2831853f;
 constexpr uint32_t kFramePeriodMs = 40;
 constexpr uint32_t kStreamTimeoutMs = 3000;  // the server sends a keepalive every 2 s
+constexpr uint32_t kWakeHoldMs = 6000;  // how long a wake word shows without HAL
 
 constexpr float kFadeOutMs = 2500.0f;
 constexpr float kFadeInMs = 400.0f;
@@ -180,6 +181,12 @@ void HalEye::HandleMessage(const char* json) {
             focus_pending_ = true;  // a fresh recognition flares the eye
         }
         person_ = has_person;
+        const std::string name = has_person ? person->valuestring : "";
+        std::lock_guard<std::mutex> lock(name_mutex_);
+        if (name != name_) {
+            name_ = name;
+            name_changed_ = true;
+        }
     }
 
     const cJSON* voice = cJSON_GetObjectItem(root, "v");
@@ -610,6 +617,87 @@ void HalEye::PaintRow(int y, uint16_t* row, const Layout& at, bool swapped) cons
     }
 }
 
+// Lay the name over a finished row. `turned` rows hold one upright column, byte-swapped.
+void HalEye::PaintName(int y, uint16_t* row, bool turned) const {
+    if (name_mask_ == nullptr) return;
+    const int fade = static_cast<int>(256.0f * wake_level_ * wake_level_);
+    const auto blend = [fade, turned](uint16_t& pixel, int alpha) {
+        alpha = alpha * fade >> 8;
+        if (alpha < 8) return;
+        const uint16_t under = turned ? __builtin_bswap16(pixel) : pixel;
+        const auto mix = [alpha](int from, int to) { return from + (to - from) * alpha / 255; };
+        const uint16_t color = static_cast<uint16_t>((mix(under >> 11, 31) << 11) |
+                                                     (mix((under >> 5) & 63, 52) << 5) | mix(under & 31, 21));
+        pixel = turned ? __builtin_bswap16(color) : color;
+    };
+    if (turned) {
+        const int column = size_ - 1 - y - name_x_;
+        if (column < 0 || column >= name_w_) return;
+        const uint8_t* mask = name_mask_ + column;
+        for (int i = 0; i < name_h_; i++, mask += name_w_) blend(row[name_y_ + i], *mask);
+    } else {
+        const int line = y - name_y_;
+        if (line < 0 || line >= name_h_) return;
+        const uint8_t* mask = name_mask_ + static_cast<size_t>(line) * name_w_;
+        for (int i = 0; i < name_w_; i++) blend(row[name_x_ + i], mask[i]);
+    }
+}
+
+// Draw a new name once, off screen; every frame then only blends it in. A label on
+// top of the eye would force the slow path through LVGL.
+void HalEye::UpdateName() {
+    if (!name_changed_.exchange(false)) return;
+    std::string name;
+    {
+        std::lock_guard<std::mutex> lock(name_mutex_);
+        name = name_;
+    }
+    heap_caps_free(name_mask_);
+    name_mask_ = nullptr;
+    if (name.empty()) return;
+
+    lv_obj_t* screen = lv_obj_get_parent(image_);
+    const lv_font_t* font = lv_obj_get_style_text_font(screen, LV_PART_MAIN);
+    lv_point_t extent = {};
+    lv_text_get_size(&extent, name.c_str(), font, 2, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    const int width = std::min(static_cast<int>(extent.x), size_ * 55 / 100);  // the chord down there
+    const int height = lv_font_get_line_height(font);
+    lv_draw_buf_t* buffer = lv_draw_buf_create(width, height, LV_COLOR_FORMAT_L8, 0);
+    uint8_t* mask = static_cast<uint8_t*>(heap_caps_malloc(static_cast<size_t>(width) * height, MALLOC_CAP_SPIRAM));
+    if (buffer == nullptr || mask == nullptr) {
+        ESP_LOGW(TAG, "No memory to show a name");
+        if (buffer != nullptr) lv_draw_buf_destroy(buffer);
+        heap_caps_free(mask);
+        return;
+    }
+    lv_obj_t* canvas = lv_canvas_create(screen);
+    lv_canvas_set_draw_buf(canvas, buffer);
+    lv_canvas_fill_bg(canvas, lv_color_black(), LV_OPA_COVER);
+    lv_layer_t layer;
+    lv_canvas_init_layer(canvas, &layer);
+    lv_draw_label_dsc_t label;
+    lv_draw_label_dsc_init(&label);
+    label.color = lv_color_white();
+    label.font = font;
+    label.letter_space = 2;
+    label.flag = LV_TEXT_FLAG_EXPAND;  // one line; a very long name is cut off
+    label.text = name.c_str();
+    const lv_area_t area = {0, 0, width - 1, height - 1};
+    lv_draw_label(&layer, &label, &area);
+    lv_canvas_finish_layer(canvas, &layer);
+    for (int y = 0; y < height; y++) {
+        memcpy(mask + static_cast<size_t>(y) * width, buffer->data + static_cast<size_t>(y) * buffer->header.stride,
+               width);
+    }
+    lv_obj_delete(canvas);
+    lv_draw_buf_destroy(buffer);
+    name_w_ = width;
+    name_h_ = height;
+    name_x_ = (size_ - width) / 2;
+    name_y_ = size_ * 84 / 100 - height / 2;
+    name_mask_ = mask;
+}
+
 // Panel test patterns, as on the big HAL.
 uint16_t HalEye::PatternPixel(int pattern, int x, int y) const {
     static const uint16_t bars[8] = {
@@ -678,6 +766,7 @@ void HalEye::SendStrips(int pattern, bool dark) {
             uint16_t* row = strip + static_cast<size_t>(i) * size_;
             if (pattern == kPatEye) {
                 PaintRow(y + i, row, at, true);
+                PaintName(y + i, row, true);
             } else {
                 for (int x = 0; x < size_; x++) {
                     row[x] = __builtin_bswap16(PatternPixel(pattern, size_ - 1 - (y + i), x));
@@ -701,6 +790,7 @@ void HalEye::Present(int pattern) {
         uint16_t* row = frame_ + static_cast<size_t>(y) * size_;
         if (pattern == kPatEye) {
             PaintRow(y, row, at, false);
+            PaintName(y, row, false);
         } else {
             for (int x = 0; x < size_; x++) row[x] = PatternPixel(pattern, x, y);
         }
@@ -771,7 +861,10 @@ void HalEye::Update() {
     // With no word from HAL for a while (not in a conversation), rest at idle.
     const uint32_t last_message = last_message_ms_;
     const bool live = last_message != 0 && real_now - last_message < kStreamTimeoutMs;
-    const State hal_state = live ? static_cast<State>(state_.load()) : kIdle;
+    State hal_state = live ? static_cast<State>(state_.load()) : kIdle;
+    // Just woken: listen at once, until HAL takes over or fails to.
+    const uint32_t woken = wake_ms_;
+    if (hal_state == kIdle && woken != 0 && real_now - woken < kWakeHoldMs) hal_state = kListening;
     // HAL's own state, not a forced one: an override left on must not keep the eye lit.
     if (!UpdateSleep(real_now, step, hal_state != kIdle)) return;
     frames_++;
@@ -788,6 +881,11 @@ void HalEye::Update() {
     if (!live) {
         person_ = false;
         gaze_live_ = false;
+        std::lock_guard<std::mutex> lock(name_mutex_);
+        if (!name_.empty()) {
+            name_.clear();
+            name_changed_ = true;
+        }
     }
     const bool accent = act_accent_.exchange(false);
     if (state != last_state_ || emotion != last_emotion_ || accent) {
@@ -796,6 +894,7 @@ void HalEye::Update() {
         last_emotion_ = emotion;
     }
 
+    UpdateName();
     UpdateExpression(now, state, emotion);
     BuildProfile(now, static_cast<float>(anim_step), state, emotion);
     const int64_t start = esp_timer_get_time();

@@ -38,7 +38,7 @@ The build writes three images to `out/`; copy them to `out/` on the PC that flas
 1. The device opens a WiFi hotspot; join it and give it your WiFi.
 2. It asks HAL for settings. HAL does not know it yet, so the device shows a six-digit code.
 3. Type the code into the Devices panel of HAL's dashboard (`http://<hal-host>:8080`).
-4. The device receives the WebSocket URL and token and is ready: say "Hello, HAL".
+4. The device receives the WebSocket URL and token and is ready: say "Hi, ESP" (the letters).
 
 ## What we change in upstream
 
@@ -55,15 +55,23 @@ The build writes three images to `out/`; copy them to `out/` on the PC that flas
   (`hal9000/esp32_display/src/main.cpp`): same looks per state and emotion.
 - **Text**: only system messages (pairing code, WiFi setup, upgrades) and unusual statuses are
   shown, laid out to fit the round panel. No subtitles.
-- **Wake word**: the phrase "hello hal", recognized on the device by ESP-SR MultiNet
-  (`HAL_WAKE_PHRASE`, `HAL_WAKE_THRESHOLD`; `HAL_WAKE_WORD=hiesp` goes back to "Hi, ESP").
+- **Name**: whoever HAL recognizes is named low on the eye, drawn into the eye itself so it
+  does not slow it down.
+- **Wake word**: "Hi, ESP" (say the letters), recognized on the device by ESP-SR WakeNet
+  (`HAL_WAKE_WORD` picks another WakeNet model). The eye turns to listening at once. A custom
+  phrase through MultiNet7 (`HAL_WAKE_WORD=custom`, "hello hal") builds, but recognized nothing
+  on the device, not even MultiNet's own stock commands (esp-sr 2.4.7, Dec 2026).
+  Test it without speaking: `POST /api/hal/devices/test-audio` on HAL plays a recording into the
+  microphone path, and the eye stats count `wakes`.
 
 ## Update over the network
 
 Raise `PROJECT_VER` in the patch, build, and copy `out/hal-mini-app.bin` to
 `data/firmware/hal-mini.bin` on the HAL host. The mini installs it at its next boot
 (from 2.7.0: press Restart in the dashboard's Devices panel).
-This updates the app only; use `flash.ps1` when the assets change too.
+This updates the app only. The wake word model, fonts and sounds are in the assets: copy
+`out/hal-mini-assets.bin` to `data/firmware/` as well and, once the new app runs,
+`POST /api/hal/devices/update-assets {"device_id": ...}`; or use `flash.ps1` over USB.
 
 ## Screen orientation
 

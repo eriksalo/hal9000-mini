@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 1df7625..b82f5fb 100644
+index 1df7625..713cfae 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -9,5 +9,5 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
@@ -7,7 +7,7 @@ index 1df7625..b82f5fb 100644
  idf_build_set_property(MINIMAL_BUILD ON)
  
 -set(PROJECT_VER "2.6.0")
-+set(PROJECT_VER "2.7.2")
++set(PROJECT_VER "2.8.4")
  project(xiaozhi)
 diff --git a/main/application.cc b/main/application.cc
 index 06e9904..f5e3871 100644
@@ -31,7 +31,7 @@ index 06e9904..f5e3871 100644
          } else if (strcmp(type->valuestring, "custom") == 0) {
              auto payload = cJSON_GetObjectItem(root, "payload");
 diff --git a/main/audio/audio_service.cc b/main/audio/audio_service.cc
-index 2aeb7cc..3d0b186 100644
+index 2aeb7cc..6855574 100644
 --- a/main/audio/audio_service.cc
 +++ b/main/audio/audio_service.cc
 @@ -25,6 +25,9 @@
@@ -39,7 +39,7 @@ index 2aeb7cc..3d0b186 100644
  #define TAG "AudioService"
  
 +// HAL mini: lets the eye notice sound in the room (hal_link.cc in the board folder).
-+void HalAudioTap(const int16_t* data, size_t samples, int channels) __attribute__((weak));
++void HalAudioTap(int16_t* data, size_t samples, int channels) __attribute__((weak));
 +
  AudioService::AudioService() { event_group_ = xEventGroupCreate(); }
  
@@ -54,6 +54,43 @@ index 2aeb7cc..3d0b186 100644
                  audio_engine_->Feed(std::move(data));
                  continue;
              }
+diff --git a/main/audio/engines/afe_audio_engine.cc b/main/audio/engines/afe_audio_engine.cc
+index 27b230e..6728d60 100644
+--- a/main/audio/engines/afe_audio_engine.cc
++++ b/main/audio/engines/afe_audio_engine.cc
+@@ -15,6 +15,9 @@
+ 
+ #define TAG "AfeAudioEngine"
+ 
++// HAL mini: reports how the wake word detector is doing (hal_link.cc in the board folder).
++void HalWakeProbe(const int16_t* data, size_t samples, bool woke) __attribute__((weak));
++
+ #if CONFIG_USE_AUDIO_PROCESSOR
+ static constexpr bool kUseAfeForVoiceProcessing = true;
+ #else
+@@ -74,7 +77,11 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
+     char* multinet_model_name = nullptr;
+     if (models_ != nullptr && models_->num > 0) {
+         wakenet_model_name = esp_srmodel_filter(models_, ESP_WN_PREFIX, nullptr);
++#if CONFIG_USE_CUSTOM_WAKE_WORD
++        // HAL mini: the assets are updated apart from the app, so they may still hold a
++        // MultiNet model this build is not configured for. Loading it crashes.
+         multinet_model_name = esp_srmodel_filter(models_, ESP_MN_PREFIX, nullptr);
++#endif
+         wake_word_model_name_ = wakenet_model_name != nullptr ? wakenet_model_name : "";
+         for (int i = 0; i < models_->num; ++i) {
+             ESP_LOGI(TAG, "Model %d: %s", i, models_->model_name[i]);
+@@ -461,6 +468,10 @@ void AfeAudioEngine::ProcessingTask() {
+ }
+ 
+ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
++    if (HalWakeProbe != nullptr) {
++        HalWakeProbe(result->data, result->data_size / sizeof(int16_t),
++                     result->wakeup_state == WAKENET_DETECTED);
++    }
+     if (wake_detector_ == WakeDetector::kMultiNet) {
+         custom_wake_word_->FeedMono(result->data, result->data_size / sizeof(int16_t));
+         return;
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc
 index ab96681..c331a48 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc

@@ -18,6 +18,8 @@
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
+#include <string>
 
 #include <cJSON.h>
 #include <esp_lcd_panel_io.h>
@@ -41,6 +43,10 @@ public:
 
     // A sound worth waking for. Safe from any task.
     void NoteHeard() { heard_ms_ = Clock(); }
+
+    // The wake word was heard. The eye turns to listening at once, without waiting for
+    // HAL to answer. Safe from any task.
+    void NoteWake() { wake_ms_ = Clock() | 1u; act_focus_ = true; NoteHeard(); }
 
     struct Stats {
         uint32_t frames;  // since the last call
@@ -76,6 +82,8 @@ private:
     Layout LayoutFor(bool turned) const;
     void BuildColors(bool swapped);
     void PaintRow(int y, uint16_t* row, const Layout& at, bool swapped) const;
+    void PaintName(int y, uint16_t* row, bool turned) const;
+    void UpdateName();
     uint16_t PatternPixel(int pattern, int x, int y) const;
     void Present(int pattern);
     void PresentDark();
@@ -108,6 +116,13 @@ private:
     // This frame's colors by dither level and distance, so a pixel is one lookup.
     uint16_t colors_[16][256] = {};
 
+    // The name of whoever is in view, as opacity, one byte per pixel.
+    std::mutex name_mutex_;
+    std::string name_;                      // guarded by name_mutex_
+    std::atomic<bool> name_changed_{false};
+    uint8_t* name_mask_ = nullptr;          // LVGL task only, like the rest
+    int name_x_ = 0, name_y_ = 0, name_w_ = 0, name_h_ = 0;
+
     static constexpr int kQuadrant = 256;
     static constexpr int kInner = 48;
     static constexpr uint8_t kOutside = 255;
@@ -131,6 +146,7 @@ private:
     std::atomic<bool> act_accent_{false};
     std::atomic<bool> focus_pending_{false};
     std::atomic<uint32_t> last_message_ms_{0};
+    std::atomic<uint32_t> wake_ms_{0};
 
     // Dashboard overrides; -1 or neutral values mean "follow HAL".
     std::atomic<int> dbg_pattern_{0};
