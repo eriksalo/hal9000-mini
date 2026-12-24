@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 1df7625..e9d306b 100644
+index 1df7625..407ac58 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -9,5 +9,5 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
@@ -7,7 +7,7 @@ index 1df7625..e9d306b 100644
  idf_build_set_property(MINIMAL_BUILD ON)
  
 -set(PROJECT_VER "2.6.0")
-+set(PROJECT_VER "2.6.1")
++set(PROJECT_VER "2.7.0")
  project(xiaozhi)
 diff --git a/main/application.cc b/main/application.cc
 index 06e9904..f5e3871 100644
@@ -30,22 +30,47 @@ index 06e9904..f5e3871 100644
  #if CONFIG_RECEIVE_CUSTOM_MESSAGE
          } else if (strcmp(type->valuestring, "custom") == 0) {
              auto payload = cJSON_GetObjectItem(root, "payload");
+diff --git a/main/audio/audio_service.cc b/main/audio/audio_service.cc
+index 2aeb7cc..3d0b186 100644
+--- a/main/audio/audio_service.cc
++++ b/main/audio/audio_service.cc
+@@ -25,6 +25,9 @@
+ 
+ #define TAG "AudioService"
+ 
++// HAL mini: lets the eye notice sound in the room (hal_link.cc in the board folder).
++void HalAudioTap(const int16_t* data, size_t samples, int channels) __attribute__((weak));
++
+ AudioService::AudioService() { event_group_ = xEventGroupCreate(); }
+ 
+ AudioService::~AudioService() {
+@@ -311,6 +314,9 @@ void AudioService::AudioInputTask() {
+             int samples = 160;  // 10ms
+             std::vector<int16_t> data;
+             if (ReadAudioData(data, 16000, samples)) {
++                if (HalAudioTap != nullptr) {
++                    HalAudioTap(data.data(), data.size(), codec_->input_channels());
++                }
+                 audio_engine_->Feed(std::move(data));
+                 continue;
+             }
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc
-index ab96681..ae2ff81 100644
+index ab96681..4e5f589 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc
-@@ -18,6 +18,10 @@
+@@ -18,6 +18,11 @@
  #include <driver/spi_master.h>
  #include "esp_io_expander_tca9554.h"
  #include "settings.h"
 +#include "assets/lang_config.h"
 +#include "hal_eye.h"
++#include "hal_link.h"
 +
 +#include <cstring>
  
  #include <esp_lcd_touch_cst9217.h>
  #include <esp_lvgl_port.h>
-@@ -112,14 +116,117 @@ public:
+@@ -112,14 +117,120 @@ public:
      }
  
      virtual void SetupUI() override {
@@ -143,6 +168,9 @@ index ab96681..ae2ff81 100644
 +        const bool everyday = strcmp(status, Lang::Strings::STANDBY) == 0 ||
 +                              strcmp(status, Lang::Strings::LISTENING) == 0 ||
 +                              strcmp(status, Lang::Strings::SPEAKING) == 0;
++        if (strcmp(status, Lang::Strings::STANDBY) == 0) {
++            StartHalLink(&hal_eye_);  // first idle: booted, activated, address known
++        }
 +        DisplayLockGuard lock(this);
 +        if (everyday) {
 +            lv_obj_add_flag(status_bar_, LV_OBJ_FLAG_HIDDEN);
@@ -165,7 +193,7 @@ index ab96681..ae2ff81 100644
  };
  
  class CustomBacklight : public Backlight {
-@@ -159,8 +266,9 @@ private:
+@@ -159,8 +270,9 @@ private:
          power_save_timer_->OnExitSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness(); });

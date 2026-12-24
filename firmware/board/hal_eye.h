@@ -2,7 +2,7 @@
 //
 // Port of hal9000/esp32_display/src/main.cpp (LVGL 8, 480 px) to LVGL 9 on the
 // 466 px round AMOLED. The look, the per-state and per-emotion parameters and the
-// message shapes are the same; the big HAL's debug patterns are left out.
+// message shapes are the same.
 //
 // The eye is driven by "hal_eye" messages from headless HAL (see
 // hal9000/backend_pipecat/hal/display_stream.py):
@@ -10,12 +10,16 @@
 //   {"v": 0.4, "m": 0.0}                  loudness of HAL's voice and of the mic
 //   {"g": [x, y]} / {"g": []}             where to look, or nobody in view
 //   {"act": "blink" | "focus" | "accent"} one-shots
+//   {"dbg": {...}}                       dashboard overrides (hal/eye_debug.py); {} clears
+//   {"seen": true}                        somebody is in view
+//   {"blank_after": 300}                  seconds with nothing seen or heard before going dark
 // With no message for a few seconds the eye falls back to its idle look.
 #pragma once
 
 #include <atomic>
 #include <cstdint>
 
+#include <cJSON.h>
 #include <lvgl.h>
 
 class HalEye {
@@ -26,6 +30,17 @@ public:
 
     // Apply one message payload (JSON text). Safe from any task.
     void HandleMessage(const char* json);
+
+    // A sound worth waking for. Safe from any task.
+    void NoteHeard() { heard_ms_ = Clock(); }
+
+    struct Stats {
+        uint32_t frames;  // since the last call
+        uint32_t blinks, flickers;
+        uint32_t heard_ms_ago, seen_ms_ago;
+        bool asleep;
+    };
+    Stats TakeStats();
 
 private:
     enum State { kIdle, kListening, kThinking, kSpeaking };
@@ -43,6 +58,10 @@ private:
     void UpdateExpression(uint32_t now, State state, Emotion emotion);
     void BuildProfile(uint32_t now, float dt, State state, Emotion emotion);
     void Paint();
+    void PaintPattern(int pattern);
+    void ApplyDebug(const cJSON* debug);
+    bool UpdateSleep(uint32_t real_now, uint32_t step, bool busy);
+    static uint32_t Clock();
     static Params Target(State state, Emotion emotion);
     uint8_t DistanceAt(int dx, int dy) const;
 
@@ -81,9 +100,33 @@ private:
     std::atomic<bool> focus_pending_{false};
     std::atomic<uint32_t> last_message_ms_{0};
 
+    // Dashboard overrides; -1 or neutral values mean "follow HAL".
+    std::atomic<int> dbg_pattern_{0};
+    std::atomic<int> dbg_state_{-1};
+    std::atomic<int> dbg_emotion_{-1};
+    std::atomic<bool> dbg_gaze_{false};
+    std::atomic<float> dbg_gaze_x_{0.0f}, dbg_gaze_y_{0.0f};
+    std::atomic<float> dbg_speed_{1.0f};
+    std::atomic<float> dbg_bright_{1.0f};
+    std::atomic<uint32_t> dbg_off_{0};
+    std::atomic<bool> dbg_levels_{false};
+    std::atomic<float> dbg_voice_{0.0f}, dbg_mic_{0.0f};
+    std::atomic<uint32_t> dbg_hash_{0};
+
+    // Going dark when nobody is about. Times are Clock() milliseconds.
+    std::atomic<uint32_t> blank_after_ms_{300000};
+    std::atomic<uint32_t> heard_ms_{0}, seen_ms_{0}, active_ms_{0};
+    std::atomic<bool> asleep_{false};
+    float wake_level_ = 1.0f;  // 0 dark .. 1 fully awake (LVGL task only)
+    bool dark_painted_ = false;
+
+    std::atomic<uint32_t> frames_{0}, blinks_{0}, flickers_{0};
+
     // Animation state (LVGL task only).
     Params cur_ = {230.f, 18.f, 13.f, 0.0012f, 0.14f, 0.06f, 1.3f, 0.0016f, 1.f, 0.92f, 0.f, 0.0006f};
     uint32_t anim_ms_ = 1;
+    float anim_frac_ = 0.0f;
+    bool flicker_on_ = false;
     uint32_t last_frame_ms_ = 0;
     uint32_t accent_t0_ = 0;
     int last_state_ = kIdle;

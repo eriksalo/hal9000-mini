@@ -17,6 +17,20 @@ constexpr float kTau = 6.2831853f;
 constexpr uint32_t kFramePeriodMs = 50;
 constexpr uint32_t kStreamTimeoutMs = 3000;  // the server sends a keepalive every 2 s
 
+constexpr float kFadeOutMs = 2500.0f;
+constexpr float kFadeInMs = 400.0f;
+
+// Effects the dashboard can switch off, in the order of hal/eye_debug.py EFFECTS.
+enum Effect : uint32_t {
+    kFxBlink = 1u << 0, kFxFlicker = 1u << 1, kFxBreathe = 1u << 2, kFxRipple = 1u << 3,
+    kFxGlint = 1u << 4, kFxAccent = 1u << 5, kFxWander = 1u << 6, kFxAudio = 1u << 7,
+    kFxJitter = 1u << 8, kFxCore = 1u << 9, kFxFocus = 1u << 10, kFxGaze = 1u << 11,
+};
+const char* const kEffectNames[] = {"blink", "flicker", "breathe", "ripple", "glint", "accent",
+                                    "wander", "audio", "jitter", "core", "focus", "gaze"};
+enum Pattern { kPatEye, kPatBlack, kPatWhite, kPatRed, kPatGreen, kPatBlue, kPatBars, kPatRamp, kPatGrid, kPatScroll };
+const char* const kPatternNames[] = {"eye", "black", "white", "red", "green", "blue", "bars", "ramp", "grid", "scroll"};
+
 constexpr float kGazeTrackPx = 18.0f;  // gaze units (px) at the edge of the camera's view
 constexpr float kGazeInnerGain = 1.6f; // core + halo travel per gaze unit
 constexpr float kGazeOuterGain = 0.5f; // lens body travel per gaze unit
@@ -85,7 +99,26 @@ int EmotionFromString(const char* text) {
     return 0;
 }
 
+int PatternFromString(const char* text) {
+    for (int i = 0; i < static_cast<int>(sizeof(kPatternNames) / sizeof(kPatternNames[0])); i++) {
+        if (strcmp(text, kPatternNames[i]) == 0) return i;
+    }
+    return kPatEye;
+}
+
+inline uint16_t Rgb565(int r, int g, int b) {
+    return static_cast<uint16_t>(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
+float NumberOr(const cJSON* object, const char* key, float fallback, float low, float high) {
+    const cJSON* item = cJSON_GetObjectItem(object, key);
+    const float value = cJSON_IsNumber(item) ? static_cast<float>(item->valuedouble) : fallback;
+    return fminf(high, fmaxf(low, value));
+}
+
 }  // namespace
+
+uint32_t HalEye::Clock() { return NowMs(); }
 
 bool HalEye::Create(lv_obj_t* parent, int size) {
     size_ = size;
@@ -125,6 +158,7 @@ bool HalEye::Create(lv_obj_t* parent, int size) {
     lv_obj_center(image_);
     lv_obj_remove_flag(image_, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
 
+    heard_ms_ = seen_ms_ = active_ms_ = NowMs();
     lv_timer_create(TimerCallback, kFramePeriodMs, this);
     ESP_LOGI(TAG, "Eye created, %d px", size);
     return true;
@@ -174,8 +208,66 @@ void HalEye::HandleMessage(const char* json) {
         if (strcmp(act->valuestring, "blink") == 0) act_blink_ = true;
         else if (strcmp(act->valuestring, "focus") == 0) act_focus_ = true;
         else if (strcmp(act->valuestring, "accent") == 0) act_accent_ = true;
+        active_ms_ = NowMs();  // someone is at the dashboard: show them
+    }
+
+    const cJSON* debug = cJSON_GetObjectItem(root, "dbg");
+    if (cJSON_IsObject(debug)) ApplyDebug(debug);
+    if (cJSON_IsTrue(cJSON_GetObjectItem(root, "seen"))) seen_ms_ = NowMs();
+    const cJSON* blank_after = cJSON_GetObjectItem(root, "blank_after");
+    if (cJSON_IsNumber(blank_after)) {
+        blank_after_ms_ = static_cast<uint32_t>(NumberOr(root, "blank_after", 300.f, 0.f, 86400.f)) * 1000u;
     }
     cJSON_Delete(root);
+}
+
+// Replace the dashboard overrides; a missing key means "normal".
+void HalEye::ApplyDebug(const cJSON* debug) {
+    // HAL repeats the overrides with each keepalive; only a change counts as activity.
+    uint32_t hash = 2166136261u;
+    if (char* text = cJSON_PrintUnformatted(debug)) {
+        for (const char* p = text; *p; p++) hash = (hash ^ static_cast<uint8_t>(*p)) * 16777619u;
+        cJSON_free(text);
+    }
+    if (dbg_hash_.exchange(hash) != hash) active_ms_ = NowMs();
+
+    const cJSON* pattern = cJSON_GetObjectItem(debug, "pattern");
+    dbg_pattern_ = cJSON_IsString(pattern) ? PatternFromString(pattern->valuestring) : kPatEye;
+    const cJSON* state = cJSON_GetObjectItem(debug, "state");
+    dbg_state_ = cJSON_IsString(state) ? StateFromString(state->valuestring) : -1;
+    const cJSON* emotion = cJSON_GetObjectItem(debug, "emotion");
+    dbg_emotion_ = cJSON_IsString(emotion) ? EmotionFromString(emotion->valuestring) : -1;
+
+    const cJSON* gaze = cJSON_GetObjectItem(debug, "gaze");
+    const cJSON* x = cJSON_IsArray(gaze) ? cJSON_GetArrayItem(gaze, 0) : nullptr;
+    const cJSON* y = cJSON_IsArray(gaze) ? cJSON_GetArrayItem(gaze, 1) : nullptr;
+    const bool fixed = cJSON_IsNumber(x) && cJSON_IsNumber(y);
+    if (fixed) {
+        dbg_gaze_x_ = fminf(1.f, fmaxf(-1.f, static_cast<float>(x->valuedouble)));
+        dbg_gaze_y_ = fminf(1.f, fmaxf(-1.f, static_cast<float>(y->valuedouble)));
+    }
+    dbg_gaze_ = fixed;
+    dbg_speed_ = NumberOr(debug, "speed", 1.f, 0.f, 8.f);
+    dbg_bright_ = NumberOr(debug, "bright", 1.f, 0.f, 3.f);
+
+    uint32_t off = 0;
+    const cJSON* name = nullptr;
+    cJSON_ArrayForEach(name, cJSON_GetObjectItem(debug, "off")) {
+        for (int i = 0; i < static_cast<int>(sizeof(kEffectNames) / sizeof(kEffectNames[0])); i++) {
+            if (cJSON_IsString(name) && strcmp(name->valuestring, kEffectNames[i]) == 0) off |= 1u << i;
+        }
+    }
+    dbg_off_ = off;
+    dbg_voice_ = NumberOr(debug, "v", 0.f, 0.f, 1.f);
+    dbg_mic_ = NumberOr(debug, "m", 0.f, 0.f, 1.f);
+    dbg_levels_ = cJSON_HasObjectItem(debug, "v") || cJSON_HasObjectItem(debug, "m");
+}
+
+HalEye::Stats HalEye::TakeStats() {
+    // Read the marks before the clock, so an age can never come out negative.
+    const uint32_t heard = heard_ms_, seen = seen_ms_;
+    const uint32_t now = NowMs();
+    return {frames_.exchange(0), blinks_, flickers_, now - heard, now - seen, asleep_};
 }
 
 void HalEye::TimerCallback(lv_timer_t* timer) {
@@ -216,7 +308,13 @@ HalEye::Params HalEye::Target(State state, Emotion emotion) {
 void HalEye::UpdateExpression(uint32_t now, State state, Emotion emotion) {
     // Gaze target by context.
     float ease = 0.10f;
-    if (emotion == kSnarky) {
+    const uint32_t off = dbg_off_;
+    if (off & kFxGaze) {
+        gaze_tgt_x_ = 0.f; gaze_tgt_y_ = 0.f;
+    } else if (dbg_gaze_) {
+        gaze_tgt_x_ = dbg_gaze_x_ * kGazeTrackPx;
+        gaze_tgt_y_ = dbg_gaze_y_ * kGazeTrackPx * 0.75f;
+    } else if (emotion == kSnarky) {
         // Sidelong and unimpressed, with a periodic eye-roll.
         uint32_t dt = now - snark_roll_t0_;
         if (dt > 6500) { snark_roll_t0_ = now; dt = 0; }
@@ -229,7 +327,9 @@ void HalEye::UpdateExpression(uint32_t now, State state, Emotion emotion) {
     } else if (emotion == kOminous || person_) {
         gaze_tgt_x_ = 0.f; gaze_tgt_y_ = 0.f;  // locked dead-on
     } else if (emotion == kNone && state == kIdle) {
-        if (now >= gaze_next_move_) {           // idle wander
+        if (off & kFxWander) {
+            gaze_tgt_x_ = 0.f; gaze_tgt_y_ = 0.f;
+        } else if (now >= gaze_next_move_) {    // idle wander
             gaze_tgt_x_ = static_cast<float>(RandomRange(-14, 15));
             gaze_tgt_y_ = static_cast<float>(RandomRange(-11, 12));
             gaze_next_move_ = now + static_cast<uint32_t>(RandomRange(1400, 3800));
@@ -253,8 +353,9 @@ void HalEye::UpdateExpression(uint32_t now, State state, Emotion emotion) {
             const float u = elapsed / duration;
             blink_mul_ = 0.12f + 0.88f * (1.0f - 4.0f * u * (1.0f - u));
         }
-    } else if (act_blink_.exchange(false) || (now >= blink_next_ && emotion != kOminous)) {
+    } else if (act_blink_.exchange(false) || (now >= blink_next_ && emotion != kOminous && !(off & kFxBlink))) {
         blink_t0_ = now;
+        blinks_++;
         blink_queue_ = (RandomRange(0, 100) < 18) ? 1 : 0;  // sometimes a double blink
         blink_next_ = now + static_cast<uint32_t>(RandomRange(7000, 20000));
     }
@@ -264,7 +365,7 @@ void HalEye::UpdateExpression(uint32_t now, State state, Emotion emotion) {
     focus_constrict_ = 1.0f;
     const bool focus_act = act_focus_.exchange(false);
     const bool focus_new = focus_pending_.exchange(false);
-    if (focus_act || focus_new) focus_t0_ = now;
+    if (focus_act || (focus_new && !(off & kFxFocus))) focus_t0_ = now;
     if (focus_t0_) {
         const float elapsed = static_cast<float>(now - focus_t0_);
         const float duration = 1200.f;
@@ -280,6 +381,7 @@ void HalEye::UpdateExpression(uint32_t now, State state, Emotion emotion) {
 
 void HalEye::BuildProfile(uint32_t now, float dt, State state, Emotion emotion) {
     // Ease the live parameters toward the target so looks morph instead of snapping.
+    const uint32_t off = dbg_off_;
     const Params target = Target(state, emotion);
     Params* c = &cur_;
     const float k = 0.12f;
@@ -302,13 +404,15 @@ void HalEye::BuildProfile(uint32_t now, float dt, State state, Emotion emotion) 
 
     // Global brightness envelope.
     const float breathe = 0.5f + 0.5f * sinf(phase_breathe_);
-    float bright = (1.0f - c->breathe_amp) + c->breathe_amp * breathe;
+    float bright = (off & kFxBreathe) ? 1.0f : (1.0f - c->breathe_amp) + c->breathe_amp * breathe;
 
     // Live audio: fast attack, slower release, so syllables punch and decay.
     const uint32_t last_message = last_message_ms_;
-    const bool live = last_message != 0 && NowMs() - last_message < kStreamTimeoutMs;
-    const float voice_target = live ? voice_target_.load() : 0.0f;
-    const float mic_target = live ? mic_target_.load() : 0.0f;
+    const bool simulated = dbg_levels_;
+    const bool live = simulated || (state_ != kIdle && !(off & kFxAudio) && last_message != 0 &&
+                                    NowMs() - last_message < kStreamTimeoutMs);
+    const float voice_target = simulated ? dbg_voice_.load() : live ? voice_target_.load() : 0.0f;
+    const float mic_target = simulated ? dbg_mic_.load() : live ? mic_target_.load() : 0.0f;
     level_voice_ += (voice_target - level_voice_) * ((voice_target > level_voice_) ? 0.7f : 0.3f);
     level_mic_ += (mic_target - level_mic_) * ((mic_target > level_mic_) ? 0.6f : 0.22f);
     speak_weight_ += (((state == kSpeaking) ? 1.0f : 0.0f) - speak_weight_) * 0.18f;
@@ -320,16 +424,19 @@ void HalEye::BuildProfile(uint32_t now, float dt, State state, Emotion emotion) 
     }
 
     // Synthetic speech jitter, only when there is no live audio to follow.
-    if (c->jitter > 0.01f && !live) {
+    if (c->jitter > 0.01f && !live && !(off & kFxJitter)) {
         float envelope = 0.5f + 0.5f * Osc(now, 0.019f);
         envelope *= 0.6f + 0.4f * (0.5f + 0.5f * Osc(now, 0.043f, 1.0f));
         bright = bright * (1.0f - c->jitter) + (0.72f + 0.6f * envelope) * c->jitter;
     }
 
     // Occasional brief flicker so HAL never feels static.
-    if (Osc(now, 0.013f) * Osc(now, 0.07f) > 0.93f) bright *= 0.82f;
+    const bool flicker = !(off & kFxFlicker) && Osc(now, 0.013f) * Osc(now, 0.07f) > 0.93f;
+    if (flicker) bright *= 0.82f;
+    if (flicker && !flicker_on_) flickers_++;
+    flicker_on_ = flicker;
 
-    bright = bright * blink_mul_ + focus_flare_;
+    bright = (bright * blink_mul_ + focus_flare_) * dbg_bright_;
 
     // Accent ring: a bright band that expands and fades whenever the look changes.
     const float accent_age = static_cast<float>(now - accent_t0_);
@@ -337,17 +444,18 @@ void HalEye::BuildProfile(uint32_t now, float dt, State state, Emotion emotion) 
     const float accent_amp = (accent_age < 1100.f && accent_t0_ != 0) ? expf(-accent_age / 320.f) * 0.9f : 0.0f;
 
     const float scale = static_cast<float>(size_) / 480.0f;
-    const float core_shimmer = 0.5f + 0.5f * Osc(now, 0.006f);
+    const float core_shimmer = (off & kFxCore) ? 0.5f : 0.5f + 0.5f * Osc(now, 0.006f);
     float core_r = (c->core_r + core_shimmer * 3.0f) * (0.35f + 0.65f * blink_mul_) * focus_constrict_ * scale;
     core_r *= 1.0f + 0.45f * level_voice_;             // the core swells with HAL's voice
     if (core_r > r_halo_ - 2.0f) core_r = r_halo_ - 2.0f;
-    const float wave_amp = c->wave_amp + 0.30f * mic_effect;   // your voice stirs the ripples
+    const float wave_amp = (off & kFxRipple) ? 0.0f : c->wave_amp + 0.30f * mic_effect;   // your voice stirs the ripples
     const float halo = 0.8f * level_voice_ + 1.6f * mic_effect; // and lights a ring at the rim
 
     // Radial color profile, one entry per pixel of radius. prof_* is the lens body
     // and glow (plain lens where the core would be); in_* is the core and halo,
     // which slide over it with the gaze.
     const float hot_r = c->hot_r, hot_g = c->hot_g;
+    const float fade = wake_level_ * wake_level_;  // applied last, so everything goes dark together
     float f0 = bright * (1.0f + wave_amp * sinf(phase_wave_));
     if (f0 < 0.f) f0 = 0.f;
     for (int r = 0; r < profile_max_; r++) {
@@ -387,14 +495,14 @@ void HalEye::BuildProfile(uint32_t now, float dt, State state, Emotion emotion) 
                 // Core and halo belong to the inner layer, feathered out at its rim,
                 // and the outer layer shows plain lens behind them.
                 const float edge = (r_halo_ - fr) / kInnerFeather;
-                in_r_[r] = Clamp8(R); in_g_[r] = Clamp8(G); in_b_[r] = Clamp8(B);
+                in_r_[r] = Clamp8(R * fade); in_g_[r] = Clamp8(G * fade); in_b_[r] = Clamp8(B * fade);
                 in_a_[r] = (edge >= 1.0f) ? 255 : static_cast<uint8_t>(edge * 255.0f);
                 R = hot_r * f0; G = hot_g * f0; B = 0.f;
             } else {
                 in_r_[r] = in_g_[r] = in_b_[r] = in_a_[r] = 0;
             }
         }
-        prof_r_[r] = Clamp8(R); prof_g_[r] = Clamp8(G); prof_b_[r] = Clamp8(B);
+        prof_r_[r] = Clamp8(R * fade); prof_g_[r] = Clamp8(G * fade); prof_b_[r] = Clamp8(B * fade);
     }
     for (int r = profile_max_; r < 256; r++) { prof_r_[r] = prof_g_[r] = prof_b_[r] = 0; }
 
@@ -477,6 +585,8 @@ void HalEye::Paint() {
     }
 
     // Specular glint.
+    if ((dbg_off_ & kFxGlint) || wake_level_ < 0.05f) return;
+    const float glint_fade = wake_level_ * wake_level_;
     const int radius = 7;
     for (int dy = -radius; dy <= radius; dy++) {
         const int y = glint_y_ + dy;
@@ -490,9 +600,73 @@ void HalEye::Paint() {
             float a = 1.0f - sqrtf(d2) / static_cast<float>(radius);
             a *= a;
             if (a < 0.12f) continue;
-            row[x] = Dither565(255, static_cast<int>(210 + 45 * a), static_cast<int>(150 + 95 * a), 0);
+            row[x] = Dither565(static_cast<int>(255 * glint_fade), static_cast<int>((210 + 45 * a) * glint_fade),
+                               static_cast<int>((150 + 95 * a) * glint_fade), 0);
         }
     }
+}
+
+// Panel test patterns, as on the big HAL.
+void HalEye::PaintPattern(int pattern) {
+    static const uint16_t bars[8] = {
+        Rgb565(255, 255, 255), Rgb565(255, 255, 0), Rgb565(0, 255, 255), Rgb565(0, 255, 0),
+        Rgb565(255, 0, 255), Rgb565(255, 0, 0), Rgb565(0, 0, 255), 0,
+    };
+    const int scroll_y = static_cast<int>((anim_ms_ / 8) % size_);
+    for (int y = 0; y < size_; y++) {
+        uint16_t* row = frame_ + static_cast<size_t>(y) * size_;
+        for (int x = 0; x < size_; x++) {
+            uint16_t color = 0;
+            switch (pattern) {
+            case kPatWhite: color = 0xFFFF; break;
+            case kPatRed:   color = Rgb565(255, 0, 0); break;
+            case kPatGreen: color = Rgb565(0, 255, 0); break;
+            case kPatBlue:  color = Rgb565(0, 0, 255); break;
+            case kPatBars:  color = bars[x * 8 / size_]; break;
+            case kPatRamp: {
+                const int v = x * 255 / (size_ - 1);
+                color = (y < size_ / 2) ? Rgb565(v, v, v) : Rgb565(v, 0, 0);
+                break;
+            }
+            case kPatGrid:
+                if (x % 40 == 0 || y % 40 == 0 || x == y || x == size_ - 1 - y) color = 0xFFFF;
+                break;
+            case kPatScroll:
+                if ((y - scroll_y + size_) % size_ < 24) color = 0xFFFF;
+                else if ((x / 60) & 1) color = Rgb565(60, 0, 0);
+                break;
+            default: break;
+            }
+            row[x] = color;
+        }
+    }
+}
+
+// Fade out once nothing has been seen, heard or done for a while, and back in as
+// soon as something is. Returns false when the screen is dark and needs no frame.
+bool HalEye::UpdateSleep(uint32_t real_now, uint32_t step, bool busy) {
+    if (busy) active_ms_ = real_now;
+    // Signed ages: another task may stamp a mark just after real_now was read.
+    const auto age = [real_now](uint32_t mark) { return static_cast<int32_t>(real_now - mark); };
+    int32_t quiet = age(heard_ms_);
+    if (age(seen_ms_) < quiet) quiet = age(seen_ms_);
+    if (age(active_ms_) < quiet) quiet = age(active_ms_);
+    const uint32_t blank_after = blank_after_ms_;
+    const bool asleep = blank_after != 0 && quiet > 0 && static_cast<uint32_t>(quiet) >= blank_after;
+    if (asleep_.exchange(asleep) != asleep) ESP_LOGI(TAG, "%s", asleep ? "Going dark" : "Awake");
+
+    const float dt = static_cast<float>(step);
+    wake_level_ = asleep ? fmaxf(0.f, wake_level_ - dt / kFadeOutMs) : fminf(1.f, wake_level_ + dt / kFadeInMs);
+    if (wake_level_ > 0.f) {
+        dark_painted_ = false;
+        return true;
+    }
+    if (!dark_painted_) {
+        memset(frame_, 0, static_cast<size_t>(size_) * size_ * sizeof(uint16_t));
+        lv_obj_invalidate(image_);
+        dark_painted_ = true;
+    }
+    return false;
 }
 
 void HalEye::Update() {
@@ -505,27 +679,43 @@ void HalEye::Update() {
     uint32_t step = (last_frame_ms_ == 0) ? kFramePeriodMs : real_now - last_frame_ms_;
     if (step > 200) step = 200;  // after a pause, do not lurch
     last_frame_ms_ = real_now;
-    anim_ms_ += step;
+    const float advance = static_cast<float>(step) * dbg_speed_ + anim_frac_;
+    const uint32_t anim_step = static_cast<uint32_t>(advance);
+    anim_frac_ = advance - static_cast<float>(anim_step);
+    anim_ms_ += anim_step;
     const uint32_t now = anim_ms_;
 
     // With no word from HAL for a while (not in a conversation), rest at idle.
     const uint32_t last_message = last_message_ms_;
     const bool live = last_message != 0 && real_now - last_message < kStreamTimeoutMs;
-    const State state = live ? static_cast<State>(state_.load()) : kIdle;
-    const Emotion emotion = live ? static_cast<Emotion>(emotion_.load()) : kNone;
+    const State hal_state = live ? static_cast<State>(state_.load()) : kIdle;
+    // HAL's own state, not a forced one: an override left on must not keep the eye lit.
+    if (!UpdateSleep(real_now, step, hal_state != kIdle)) return;
+    frames_++;
+    const int pattern = dbg_pattern_;
+    if (pattern != kPatEye) {
+        PaintPattern(pattern);
+        lv_obj_invalidate(image_);
+        return;
+    }
+    const int forced_state = dbg_state_, forced_emotion = dbg_emotion_;
+    const State state = forced_state >= 0 ? static_cast<State>(forced_state) : hal_state;
+    const Emotion emotion = forced_emotion >= 0 ? static_cast<Emotion>(forced_emotion)
+                            : live              ? static_cast<Emotion>(emotion_.load())
+                                                : kNone;
     if (!live) {
         person_ = false;
         gaze_live_ = false;
     }
     const bool accent = act_accent_.exchange(false);
     if (state != last_state_ || emotion != last_emotion_ || accent) {
-        accent_t0_ = now;
+        if (accent || !(dbg_off_ & kFxAccent)) accent_t0_ = now;
         last_state_ = state;
         last_emotion_ = emotion;
     }
 
     UpdateExpression(now, state, emotion);
-    BuildProfile(now, static_cast<float>(step), state, emotion);
+    BuildProfile(now, static_cast<float>(anim_step), state, emotion);
     Paint();
     lv_obj_invalidate(image_);
 }

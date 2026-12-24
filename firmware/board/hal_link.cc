@@ -1,0 +1,189 @@
+#include "hal_link.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <memory>
+#include <string>
+
+#include <cJSON.h>
+#include <esp_heap_caps.h>
+#include <esp_log.h>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
+#include "application.h"
+#include "board.h"
+#include "hal_eye.h"
+#include "settings.h"
+#include "system_info.h"
+
+#define TAG "HalLink"
+
+namespace {
+
+constexpr char kConversationPath[] = "/xiaozhi/v1";
+constexpr char kEyePath[] = "/hal/eye/v1/";
+constexpr uint32_t kReportMs = 1000;
+constexpr uint32_t kSilenceMs = 10000;  // HAL sends something at least every 2 s
+constexpr uint32_t kRetryMinMs = 2000;
+constexpr uint32_t kRetryMaxMs = 30000;
+constexpr uint32_t kTaskStack = 4608;  // internal RAM: the task reads settings from flash
+
+// Sound detection. A sound counts when it stands clear of the room's own noise,
+// which is tracked continuously, for two blocks (200 ms) in a row.
+constexpr int kBlockSamples = 1600;  // 100 ms at 16 kHz
+constexpr float kMinRms = 120.0f;
+constexpr float kOverFloor = 3.5f;   // about 11 dB
+
+std::atomic<HalEye*> g_eye{nullptr};
+std::atomic<int> g_floor{0};
+std::atomic<int> g_peak{0};  // loudest block since the last report
+
+uint32_t NowMs() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
+
+std::string EyeUrl(std::string url) {
+    const auto at = url.find(kConversationPath);
+    return at == std::string::npos ? std::string() : url.substr(0, at) + kEyePath;
+}
+
+void HandleData(const char* data, size_t len) {
+    const std::string text(data, len);
+    if (text.find("\"restart\"") != std::string::npos) {
+        ESP_LOGI(TAG, "HAL asked for a restart");
+        auto& app = Application::GetInstance();
+        app.Schedule([&app]() {
+            if (app.GetDeviceState() == kDeviceStateIdle) {
+                app.Reboot();
+            }
+        });
+        return;
+    }
+    g_eye.load()->HandleMessage(text.c_str());
+}
+
+std::string Report(uint32_t elapsed_ms) {
+    const HalEye::Stats stats = g_eye.load()->TakeStats();
+    char text[256];
+    snprintf(text, sizeof(text),
+             "{\"fps\":%.1f,\"blinks\":%u,\"flicks\":%u,\"asleep\":%s,\"heard_s\":%u,\"seen_s\":%u,"
+             "\"rms\":%d,\"floor\":%d,\"heap\":%u,\"heap_min\":%u,\"heap_block\":%u}",
+             stats.frames * 1000.0f / static_cast<float>(std::max<uint32_t>(elapsed_ms, 1)),
+             static_cast<unsigned>(stats.blinks), static_cast<unsigned>(stats.flickers),
+             stats.asleep ? "true" : "false", static_cast<unsigned>(stats.heard_ms_ago / 1000),
+             static_cast<unsigned>(stats.seen_ms_ago / 1000), g_peak.exchange(0), g_floor.load(),
+             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+             static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)),
+             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
+    return text;
+}
+
+// One connection, from open to loss. Returns whether it was ever up.
+bool RunLink() {
+    std::string url, token;
+    {
+        Settings settings("websocket", false);
+        url = EyeUrl(settings.GetString("url"));
+        token = settings.GetString("token");
+    }
+    if (url.empty()) {
+        return false;
+    }
+    std::atomic<uint32_t> last_rx{NowMs()};  // outlives the socket, whose callback writes it
+    auto socket = Board::GetInstance().GetNetwork()->CreateWebSocket(2);
+    if (socket == nullptr) {
+        return false;
+    }
+    if (!token.empty()) {
+        if (token.find(' ') == std::string::npos) {
+            token = "Bearer " + token;
+        }
+        socket->SetHeader("Authorization", token.c_str());
+    }
+    socket->SetHeader("Device-Id", SystemInfo::GetMacAddress().c_str());
+    socket->OnData([&last_rx](const char* data, size_t len, bool binary) {
+        last_rx = NowMs();
+        if (!binary) {
+            HandleData(data, len);
+        }
+    });
+    if (auto connected = socket->Connect(url.c_str()); !connected) {
+        ESP_LOGW(TAG, "No eye link: %s", connected.error().ToString().c_str());
+        return false;
+    }
+    ESP_LOGI(TAG, "Eye link up");
+    uint32_t last_report = NowMs();
+    while (socket->IsConnected() && NowMs() - last_rx.load() < kSilenceMs) {
+        vTaskDelay(pdMS_TO_TICKS(kReportMs));
+        const uint32_t now = NowMs();
+        if (!socket->Send(Report(now - last_report))) {
+            break;
+        }
+        last_report = now;
+    }
+    ESP_LOGW(TAG, "Eye link lost");
+    return true;
+}
+
+void LinkTask(void*) {
+    uint32_t retry = kRetryMinMs;
+    while (true) {
+        retry = RunLink() ? kRetryMinMs : std::min(retry * 2, kRetryMaxMs);
+        vTaskDelay(pdMS_TO_TICKS(retry));
+    }
+}
+
+}  // namespace
+
+// Called by AudioService with every 10 ms of microphone input (interleaved
+// channels, microphone first), on the audio input task.
+void HalAudioTap(const int16_t* data, size_t samples, int channels) {
+    static int64_t sum = 0, squares = 0;
+    static int count = 0, loud_blocks = 0;
+    static float floor = 0.0f;
+    HalEye* eye = g_eye.load();
+    if (eye == nullptr || channels < 1) {
+        return;
+    }
+    for (size_t i = 0; i < samples; i += channels) {
+        const int32_t v = data[i];
+        sum += v;
+        squares += v * v;
+        count++;
+    }
+    if (count < kBlockSamples) {
+        return;
+    }
+    const float mean = static_cast<float>(sum) / count;
+    const float rms = sqrtf(std::max(0.0f, static_cast<float>(squares) / count - mean * mean));
+    sum = squares = 0;
+    count = 0;
+    if (floor <= 0.0f) {
+        floor = std::max(rms, 1.0f);
+    }
+    const bool loud = rms > std::max(kMinRms, floor * kOverFloor);
+    // Follow quiet quickly and loud slowly, so a fan becomes background but talk does not.
+    floor = (rms < floor) ? floor + (rms - floor) * 0.2f : std::min(rms, floor * 1.01f);
+    floor = std::max(floor, 1.0f);
+    loud_blocks = loud ? loud_blocks + 1 : 0;
+    if (loud_blocks >= 2) {
+        eye->NoteHeard();
+    }
+    g_floor = static_cast<int>(floor);
+    if (static_cast<int>(rms) > g_peak.load()) {
+        g_peak = static_cast<int>(rms);
+    }
+}
+
+void StartHalLink(HalEye* eye) {
+    if (eye == nullptr || g_eye.load() != nullptr) {
+        return;
+    }
+    g_eye = eye;
+    if (xTaskCreate(LinkTask, "hal_link", kTaskStack, nullptr, 2, nullptr) != pdPASS) {
+        ESP_LOGE(TAG, "Not enough memory for the eye link; the eye runs without it");
+    }
+}

@@ -42,6 +42,9 @@ The build writes three images to `out/`; copy them to `out/` on the PC that flas
 
 ## What we change in upstream
 
+- **The eye link** (`board/hal_link.cc`): a standing connection to HAL for the eye, so the
+  dashboard's Eye buttons work any time. It also listens for sound in the room. With nobody
+  in view and nothing heard for five minutes the eye goes dark (`EYE_BLANK_SECS` on HAL).
 - **The eye** (`board/hal_eye.cc`): HAL's lens, drawn procedurally into a full-screen image and
   driven by the `hal_eye` messages headless HAL sends to firmware that announces
   `features.hal_eye`. It replaces the stock emoji face. A port of the big HAL's display
@@ -54,7 +57,8 @@ The build writes three images to `out/`; copy them to `out/` on the PC that flas
 ## Update over the network
 
 Raise `PROJECT_VER` in the patch, build, and copy `out/hal-mini-app.bin` to
-`data/firmware/hal-mini.bin` on the HAL host. The mini installs it at its next boot.
+`data/firmware/hal-mini.bin` on the HAL host. The mini installs it at its next boot
+(from 2.7.0: press Restart in the dashboard's Devices panel).
 This updates the app only; use `flash.ps1` when the assets change too.
 
 ## Screen orientation
