@@ -14,6 +14,9 @@
 #include <esp_random.h>
 #include <esp_timer.h>
 
+#include "backlight.h"
+#include "board.h"
+
 #define TAG "HalEye"
 
 namespace {
@@ -807,8 +810,21 @@ void HalEye::PresentDark() {
     lv_obj_invalidate(image_);
 }
 
-// Fade out once nothing has been seen, heard or done for a while, and back in as
-// soon as something is. Returns false when the screen is dark and needs no frame.
+// Switch the panel itself off or on; it keeps its picture memory while off. Always comes
+// back at full brightness, whatever it was set to before.
+void HalEye::PowerPanel(bool on) {
+    if (panel_ == nullptr || panel_on_ == on) return;
+    if (on) Board::GetInstance().GetBacklight()->SetBrightness(100);
+    if (esp_lcd_panel_disp_on_off(panel_, on) != ESP_OK) {
+        ESP_LOGW(TAG, "Could not turn the panel %s", on ? "on" : "off");
+        return;  // tried again next frame
+    }
+    panel_on_ = on;
+}
+
+// Fade out and turn the screen off after a while with no wake word, nobody in view and
+// no conversation, and back on as soon as there is one. Returns false when the screen
+// is dark and needs no frame.
 bool HalEye::UpdateSleep(uint32_t real_now, uint32_t step, bool busy) {
     if (busy) active_ms_ = real_now;
     // Signed ages: another task may stamp a mark just after real_now was read.
@@ -824,12 +840,14 @@ bool HalEye::UpdateSleep(uint32_t real_now, uint32_t step, bool busy) {
     wake_level_ = asleep ? fmaxf(0.f, wake_level_ - dt / kFadeOutMs) : fminf(1.f, wake_level_ + dt / kFadeInMs);
     if (wake_level_ > 0.f) {
         dark_painted_ = false;
+        PowerPanel(true);
         return true;
     }
     if (!dark_painted_) {
         PresentDark();
         dark_painted_ = true;
     }
+    PowerPanel(!direct_);  // text (setup, errors) still has to be readable
     return false;
 }
 

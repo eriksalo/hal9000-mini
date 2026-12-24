@@ -43,8 +43,11 @@ The build writes three images to `out/`; copy them to `out/` on the PC that flas
 ## What we change in upstream
 
 - **The eye link** (`board/hal_link.cc`): a standing connection to HAL for the eye, so the
-  dashboard's Eye buttons work any time. It also listens for sound in the room. With nobody
-  in view and nothing heard for five minutes the eye goes dark (`EYE_BLANK_SECS` on HAL).
+  dashboard's Eye buttons work any time.
+- **Screen off**: after five minutes (`EYE_BLANK_SECS` on HAL) with no wake word and nobody in
+  view, the panel is switched off. Either one brings it back at full brightness; so do a
+  conversation started with the button and a dashboard click. Other sounds do not. Setup and
+  error text stays lit. The stock dimming after 60 seconds is removed.
 - **Direct drawing**: with no text on screen the eye goes straight to the panel, already turned,
   at about 12 frames a second. With text showing (setup, errors, the start-up hint) it goes
   through LVGL at about 4. The stock idle clock is hidden for that reason, and because it

@@ -12,7 +12,8 @@
 //   {"act": "blink" | "focus" | "accent"} one-shots
 //   {"dbg": {...}}                       dashboard overrides (hal/eye_debug.py); {} clears
 //   {"seen": true}                        somebody is in view
-//   {"blank_after": 300}                  seconds with nothing seen or heard before going dark
+//   {"blank_after": 300}                  seconds with no wake word and nobody in view before the
+//                                         screen turns off; 0 = never
 // With no message for a few seconds the eye falls back to its idle look.
 #pragma once
 
@@ -41,12 +42,9 @@ public:
     // Apply one message payload (JSON text). Safe from any task.
     void HandleMessage(const char* json);
 
-    // A sound worth waking for. Safe from any task.
-    void NoteHeard() { heard_ms_ = Clock(); }
-
-    // The wake word was heard. The eye turns to listening at once, without waiting for
-    // HAL to answer. Safe from any task.
-    void NoteWake() { wake_ms_ = Clock() | 1u; act_focus_ = true; NoteHeard(); }
+    // The wake word was heard. The screen comes on and the eye turns to listening at once,
+    // without waiting for HAL to answer. Safe from any task.
+    void NoteWake() { wake_ms_ = Clock() | 1u; act_focus_ = true; heard_ms_ = Clock(); }
 
     struct Stats {
         uint32_t frames;  // since the last call
@@ -87,6 +85,7 @@ private:
     uint16_t PatternPixel(int pattern, int x, int y) const;
     void Present(int pattern);
     void PresentDark();
+    void PowerPanel(bool on);
     void SendStrips(int pattern, bool dark);
     bool CoveredByText() const;
     void ApplyDebug(const cJSON* debug);
@@ -163,10 +162,12 @@ private:
 
     // Going dark when nobody is about. Times are Clock() milliseconds.
     std::atomic<uint32_t> blank_after_ms_{300000};
+    // heard_ms_ is the last wake word; other sounds do not count.
     std::atomic<uint32_t> heard_ms_{0}, seen_ms_{0}, active_ms_{0};
     std::atomic<bool> asleep_{false};
     float wake_level_ = 1.0f;  // 0 dark .. 1 fully awake (LVGL task only)
     bool dark_painted_ = false;
+    bool panel_on_ = true;
 
     std::atomic<uint32_t> frames_{0}, blinks_{0}, flickers_{0};
 

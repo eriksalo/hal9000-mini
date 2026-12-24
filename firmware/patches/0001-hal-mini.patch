@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 1df7625..713cfae 100644
+index 1df7625..36887e1 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -9,5 +9,5 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
@@ -7,7 +7,7 @@ index 1df7625..713cfae 100644
  idf_build_set_property(MINIMAL_BUILD ON)
  
 -set(PROJECT_VER "2.6.0")
-+set(PROJECT_VER "2.8.4")
++set(PROJECT_VER "2.9.0")
  project(xiaozhi)
 diff --git a/main/application.cc b/main/application.cc
 index 06e9904..f5e3871 100644
@@ -92,7 +92,7 @@ index 27b230e..6728d60 100644
          custom_wake_word_->FeedMono(result->data, result->data_size / sizeof(int16_t));
          return;
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc
-index ab96681..c331a48 100644
+index ab96681..b581500 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc
 @@ -18,6 +18,11 @@
@@ -234,18 +234,34 @@ index ab96681..c331a48 100644
  };
  
  class CustomBacklight : public Backlight {
-@@ -159,8 +274,9 @@ private:
-         power_save_timer_->OnExitSleepMode([this]() {
-             GetDisplay()->SetPowerSaveMode(false);
-             GetBacklight()->RestoreBrightness(); });
+@@ -153,14 +268,10 @@ private:
+ 
+     void InitializePowerSaveTimer() {
+         power_save_timer_ = new PowerSaveTimer(-1, 60, 300);
+-        power_save_timer_->OnEnterSleepMode([this]() {
+-            GetDisplay()->SetPowerSaveMode(true);
+-            GetBacklight()->SetBrightness(20); });
+-        power_save_timer_->OnExitSleepMode([this]() {
+-            GetDisplay()->SetPowerSaveMode(false);
+-            GetBacklight()->RestoreBrightness(); });
 -        power_save_timer_->OnShutdownRequest([this](){ 
 -            pmic_->PowerOff(); });
 +        // HAL mini: never power off when idle. HAL is always on (and on USB power);
 +        // the stock five-minute shutdown would also take the device off the network.
-+        // The idle dimming above stays: it is kind to the AMOLED.
++        // No idle dimming either: the eye runs at full brightness and turns the panel off
++        // itself when nobody is about (HalEye::UpdateSleep).
          power_save_timer_->SetEnabled(true);
      }
  
+@@ -264,7 +375,7 @@ private:
+         display_ = new CustomLcdDisplay(panel_io, panel,
+                                         DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
+         backlight_ = new CustomBacklight(panel_io);
+-        backlight_->RestoreBrightness();
++        backlight_->SetBrightness(100);  // HAL mini: always full, not the saved level
+     }
+ 
+     void InitializeTouch() {
 diff --git a/main/display/lcd_display.cc b/main/display/lcd_display.cc
 index 7be9bad..c4427b6 100644
 --- a/main/display/lcd_display.cc

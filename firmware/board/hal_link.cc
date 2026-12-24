@@ -35,11 +35,8 @@ constexpr uint32_t kRetryMinMs = 2000;
 constexpr uint32_t kRetryMaxMs = 30000;
 constexpr uint32_t kTaskStack = 4608;  // internal RAM: the task reads settings from flash
 
-// Sound detection. A sound counts when it stands clear of the room's own noise,
-// which is tracked continuously, for two blocks (200 ms) in a row.
+// Microphone level, reported to HAL: the loudest block and the room's own noise.
 constexpr int kBlockSamples = 1600;  // 100 ms at 16 kHz
-constexpr float kMinRms = 120.0f;
-constexpr float kOverFloor = 3.5f;   // about 11 dB
 
 std::atomic<HalEye*> g_eye{nullptr};
 std::atomic<int> g_floor{0};
@@ -134,7 +131,7 @@ std::string Report(uint32_t elapsed_ms) {
     const uint32_t wake_samples = g_wake_samples.exchange(0);
     static char text[512];  // only the link task reports
     snprintf(text, sizeof(text),
-             "{\"fps\":%.1f,\"blinks\":%u,\"flicks\":%u,\"asleep\":%s,\"heard_s\":%u,\"seen_s\":%u,"
+             "{\"fps\":%.1f,\"blinks\":%u,\"flicks\":%u,\"asleep\":%s,\"wake_s\":%u,\"seen_s\":%u,"
              "\"direct\":%s,\"draw_ms\":%.1f,\"rms\":%d,\"floor\":%d,\"heap\":%u,\"heap_min\":%u,\"heap_block\":%u,"
              "\"wake_heard_pct\":%u,\"wakes\":%u,\"wake_rms\":%d}",
              stats.frames * 1000.0f / static_cast<float>(std::max<uint32_t>(elapsed_ms, 1)),
@@ -213,10 +210,9 @@ void LinkTask(void*) {
 // channels, microphone first), on the audio input task.
 void HalAudioTap(int16_t* data, size_t samples, int channels) {
     static int64_t sum = 0, squares = 0;
-    static int count = 0, loud_blocks = 0;
+    static int count = 0;
     static float floor = 0.0f;
-    HalEye* eye = g_eye.load();
-    if (eye == nullptr || channels < 1) {
+    if (g_eye.load() == nullptr || channels < 1) {
         return;
     }
     if (size_t left = g_test_left.load(); left != 0) {
@@ -244,14 +240,9 @@ void HalAudioTap(int16_t* data, size_t samples, int channels) {
     if (floor <= 0.0f) {
         floor = std::max(rms, 1.0f);
     }
-    const bool loud = rms > std::max(kMinRms, floor * kOverFloor);
     // Follow quiet quickly and loud slowly, so a fan becomes background but talk does not.
     floor = (rms < floor) ? floor + (rms - floor) * 0.2f : std::min(rms, floor * 1.01f);
     floor = std::max(floor, 1.0f);
-    loud_blocks = loud ? loud_blocks + 1 : 0;
-    if (loud_blocks >= 2) {
-        eye->NoteHeard();
-    }
     g_floor = static_cast<int>(floor);
     if (static_cast<int>(rms) > g_peak.load()) {
         g_peak = static_cast<int>(rms);
