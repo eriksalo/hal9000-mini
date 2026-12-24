@@ -1,6 +1,11 @@
+// The firmware is built for size; this file is worth the extra speed.
+#pragma GCC optimize("O3")
+
 #include "hal_eye.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 #include <cJSON.h>
@@ -14,7 +19,7 @@
 namespace {
 
 constexpr float kTau = 6.2831853f;
-constexpr uint32_t kFramePeriodMs = 50;
+constexpr uint32_t kFramePeriodMs = 40;
 constexpr uint32_t kStreamTimeoutMs = 3000;  // the server sends a keepalive every 2 s
 
 constexpr float kFadeOutMs = 2500.0f;
@@ -36,16 +41,8 @@ constexpr float kGazeInnerGain = 1.6f; // core + halo travel per gaze unit
 constexpr float kGazeOuterGain = 0.5f; // lens body travel per gaze unit
 constexpr float kInnerFeather = 12.0f; // px over which the inner layer fades into the lens
 
-const uint8_t kBayer8[64] = {
-     0, 32,  8, 40,  2, 34, 10, 42,
-    48, 16, 56, 24, 50, 18, 58, 26,
-    12, 44,  4, 36, 14, 46,  6, 38,
-    60, 28, 52, 20, 62, 30, 54, 22,
-     3, 35, 11, 43,  1, 33,  9, 41,
-    51, 19, 59, 27, 49, 17, 57, 25,
-    15, 47,  7, 39, 13, 45,  5, 37,
-    63, 31, 55, 23, 61, 29, 53, 21,
-};
+// Ordered dithering, 0..15. Sixteen levels cover the 8 steps lost going to RGB565.
+const uint8_t kBayer4[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
 
 inline uint32_t NowMs() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
 
@@ -267,7 +264,7 @@ HalEye::Stats HalEye::TakeStats() {
     // Read the marks before the clock, so an age can never come out negative.
     const uint32_t heard = heard_ms_, seen = seen_ms_;
     const uint32_t now = NowMs();
-    return {frames_.exchange(0), blinks_, flickers_, now - heard, now - seen, asleep_};
+    return {frames_.exchange(0), blinks_, flickers_, now - heard, now - seen, asleep_, direct_, draw_us_};
 }
 
 void HalEye::TimerCallback(lv_timer_t* timer) {
@@ -525,121 +522,199 @@ uint8_t HalEye::DistanceAt(int dx, int dy) const {
     return distance_[static_cast<size_t>(dy) * kQuadrant + dx];
 }
 
-void HalEye::Paint() {
-    // Outer layer: the lens body, shifted by (ox_out_, oy_out_).
-    const int ocx = center_ + ox_out_, ocy = center_ + oy_out_;
-    for (int y = 0; y < size_; y++) {
-        uint16_t* row = frame_ + static_cast<size_t>(y) * size_;
-        int dy = y - ocy;
-        if (dy < 0) dy = -dy;
-        if (dy >= profile_max_) {
-            memset(row, 0, static_cast<size_t>(size_) * sizeof(uint16_t));
-            continue;
+HalEye::Layout HalEye::LayoutFor(bool turned) const {
+    const Layout upright = {center_ + ox_out_, center_ + oy_out_, center_ + ox_in_,
+                            center_ + oy_in_,  glint_x_,          glint_y_};
+    if (!turned) return upright;
+    // The eye is round, so turning it only moves its centers: (x, y) -> (y, size - 1 - x).
+    const int last = size_ - 1;
+    return {upright.outer_y, last - upright.outer_x, upright.inner_y,
+            last - upright.inner_x, upright.glint_y, last - upright.glint_x};
+}
+
+void HalEye::BuildColors(bool swapped) {
+    for (int level = 0; level < 16; level++) {
+        const int bias = level * 4 - 30;
+        uint16_t* out = colors_[level];
+        for (int d = 0; d < profile_max_; d++) {
+            const uint16_t color = Dither565(prof_r_[d], prof_g_[d], prof_b_[d], bias);
+            out[d] = swapped ? __builtin_bswap16(color) : color;
         }
+        for (int d = profile_max_; d < 256; d++) out[d] = 0;
+    }
+}
+
+void HalEye::PaintRow(int y, uint16_t* row, const Layout& at, bool swapped) const {
+    memset(row, 0, static_cast<size_t>(size_) * sizeof(uint16_t));
+    const auto put = [swapped](int r, int g, int b, int bias) {
+        const uint16_t color = Dither565(r, g, b, bias);
+        return swapped ? static_cast<uint16_t>(__builtin_bswap16(color)) : color;
+    };
+    const uint8_t* bayer = &kBayer4[(y & 3) << 2];
+
+    // Outer layer: the lens body, drawn from its center outwards both ways at once.
+    const int dy = abs(y - at.outer_y);
+    if (dy < profile_max_) {
+        const uint16_t* colors[4] = {colors_[bayer[0]], colors_[bayer[1]], colors_[bayer[2]], colors_[bayer[3]]};
+        const uint8_t* distance = distance_ + static_cast<size_t>(dy) * kQuadrant;
         // Only the chord of the eye on this row can be lit.
         const int half = static_cast<int>(sqrtf(static_cast<float>(profile_max_ * profile_max_ - dy * dy))) + 1;
-        int x1 = ocx - half, x2 = ocx + half;
-        if (x1 < 0) x1 = 0;
-        if (x2 > size_ - 1) x2 = size_ - 1;
-        if (x1 > 0) memset(row, 0, static_cast<size_t>(x1) * sizeof(uint16_t));
-        if (x2 < size_ - 1) memset(row + x2 + 1, 0, static_cast<size_t>(size_ - 1 - x2) * sizeof(uint16_t));
-        const uint8_t* bayer = &kBayer8[(y & 7) << 3];
-        const uint8_t* drow = distance_ + static_cast<size_t>(dy) * kQuadrant;
-        for (int x = x1; x <= x2; x++) {
-            int dx = x - ocx;
-            if (dx < 0) dx = -dx;
-            const uint8_t d = (dx < kQuadrant) ? drow[dx] : kOutside;
-            if (d >= profile_max_) { row[x] = 0; continue; }
-            row[x] = Dither565(prof_r_[d], prof_g_[d], prof_b_[d], static_cast<int>(bayer[x & 7]) - 32);
+        const int right = std::min({half, size_ - 1 - at.outer_x, kQuadrant - 1});
+        const int left = std::min({half, at.outer_x, kQuadrant - 1});
+        for (int dx = 0; dx <= right; dx++) {
+            const int x = at.outer_x + dx;
+            row[x] = colors[x & 3][distance[dx]];
+        }
+        for (int dx = 1; dx <= left; dx++) {
+            const int x = at.outer_x - dx;
+            row[x] = colors[x & 3][distance[dx]];
         }
     }
 
     // Inner layer: core and halo composited over the lens at their own, larger offset.
-    const int icx = center_ + ox_in_, icy = center_ + oy_in_;
-    int ys1 = icy - (kInner - 1), ys2 = icy + (kInner - 1);
-    int xs1 = icx - (kInner - 1), xs2 = icx + (kInner - 1);
-    if (ys1 < 0) ys1 = 0;
-    if (ys2 > size_ - 1) ys2 = size_ - 1;
-    if (xs1 < 0) xs1 = 0;
-    if (xs2 > size_ - 1) xs2 = size_ - 1;
-    for (int y = ys1; y <= ys2; y++) {
-        uint16_t* row = frame_ + static_cast<size_t>(y) * size_;
-        const uint8_t* bayer = &kBayer8[(y & 7) << 3];
-        for (int x = xs1; x <= xs2; x++) {
-            const uint8_t d = DistanceAt(x - icx, y - icy);
+    if (abs(y - at.inner_y) < kInner) {
+        const int x1 = std::max(at.inner_x - (kInner - 1), 0);
+        const int x2 = std::min(at.inner_x + (kInner - 1), size_ - 1);
+        for (int x = x1; x <= x2; x++) {
+            const uint8_t d = DistanceAt(x - at.inner_x, y - at.inner_y);
             if (d >= kInner) continue;
             const int alpha = in_a_[d];
             if (alpha == 0) continue;
             int r = in_r_[d], g = in_g_[d], b = in_b_[d];
             if (alpha < 255) {
-                const uint8_t od = DistanceAt(x - ocx, y - ocy);
-                const int lr = (od < profile_max_) ? prof_r_[od] : 0;
-                const int lg = (od < profile_max_) ? prof_g_[od] : 0;
-                const int lb = (od < profile_max_) ? prof_b_[od] : 0;
-                r = (r * alpha + lr * (255 - alpha)) / 255;
-                g = (g * alpha + lg * (255 - alpha)) / 255;
-                b = (b * alpha + lb * (255 - alpha)) / 255;
+                const uint8_t od = DistanceAt(x - at.outer_x, y - at.outer_y);
+                const bool lens = od < profile_max_;
+                r = (r * alpha + (lens ? prof_r_[od] : 0) * (255 - alpha)) / 255;
+                g = (g * alpha + (lens ? prof_g_[od] : 0) * (255 - alpha)) / 255;
+                b = (b * alpha + (lens ? prof_b_[od] : 0) * (255 - alpha)) / 255;
             }
-            row[x] = Dither565(r, g, b, static_cast<int>(bayer[x & 7]) - 32);
+            row[x] = put(r, g, b, bayer[x & 3] * 4 - 30);
         }
     }
 
     // Specular glint.
-    if ((dbg_off_ & kFxGlint) || wake_level_ < 0.05f) return;
-    const float glint_fade = wake_level_ * wake_level_;
-    const int radius = 7;
-    for (int dy = -radius; dy <= radius; dy++) {
-        const int y = glint_y_ + dy;
-        if (y < 0 || y >= size_) continue;
-        uint16_t* row = frame_ + static_cast<size_t>(y) * size_;
-        for (int dx = -radius; dx <= radius; dx++) {
-            const int x = glint_x_ + dx;
-            if (x < 0 || x >= size_) continue;
-            const float d2 = static_cast<float>(dx * dx + dy * dy);
-            if (d2 > static_cast<float>(radius * radius)) continue;
-            float a = 1.0f - sqrtf(d2) / static_cast<float>(radius);
-            a *= a;
-            if (a < 0.12f) continue;
-            row[x] = Dither565(static_cast<int>(255 * glint_fade), static_cast<int>((210 + 45 * a) * glint_fade),
-                               static_cast<int>((150 + 95 * a) * glint_fade), 0);
-        }
+    constexpr int kRadius = 7;
+    const int gy = y - at.glint_y;
+    if (abs(gy) > kRadius || (dbg_off_ & kFxGlint) || wake_level_ < 0.05f) return;
+    const float fade = wake_level_ * wake_level_;
+    for (int gx = -kRadius; gx <= kRadius; gx++) {
+        const int x = at.glint_x + gx;
+        if (x < 0 || x >= size_) continue;
+        const float d2 = static_cast<float>(gx * gx + gy * gy);
+        if (d2 > static_cast<float>(kRadius * kRadius)) continue;
+        float a = 1.0f - sqrtf(d2) / static_cast<float>(kRadius);
+        a *= a;
+        if (a < 0.12f) continue;
+        row[x] = put(static_cast<int>(255 * fade), static_cast<int>((210 + 45 * a) * fade),
+                     static_cast<int>((150 + 95 * a) * fade), 0);
     }
 }
 
 // Panel test patterns, as on the big HAL.
-void HalEye::PaintPattern(int pattern) {
+uint16_t HalEye::PatternPixel(int pattern, int x, int y) const {
     static const uint16_t bars[8] = {
         Rgb565(255, 255, 255), Rgb565(255, 255, 0), Rgb565(0, 255, 255), Rgb565(0, 255, 0),
         Rgb565(255, 0, 255), Rgb565(255, 0, 0), Rgb565(0, 0, 255), 0,
     };
-    const int scroll_y = static_cast<int>((anim_ms_ / 8) % size_);
+    switch (pattern) {
+    case kPatWhite: return 0xFFFF;
+    case kPatRed:   return Rgb565(255, 0, 0);
+    case kPatGreen: return Rgb565(0, 255, 0);
+    case kPatBlue:  return Rgb565(0, 0, 255);
+    case kPatBars:  return bars[x * 8 / size_];
+    case kPatRamp: {
+        const int v = x * 255 / (size_ - 1);
+        return (y < size_ / 2) ? Rgb565(v, v, v) : Rgb565(v, 0, 0);
+    }
+    case kPatGrid:
+        return (x % 40 == 0 || y % 40 == 0 || x == y || x == size_ - 1 - y) ? 0xFFFF : 0;
+    case kPatScroll: {
+        const int scroll_y = static_cast<int>((anim_ms_ / 8) % size_);
+        if ((y - scroll_y + size_) % size_ < 24) return 0xFFFF;
+        return ((x / 60) & 1) ? Rgb565(60, 0, 0) : 0;
+    }
+    default: return 0;
+    }
+}
+
+void HalEye::EnableDirect(esp_lcd_panel_io_handle_t io, esp_lcd_panel_handle_t panel, int nop_command) {
+    const size_t bytes = static_cast<size_t>(size_) * kStripRows * sizeof(uint16_t);
+    for (auto& strip : strips_) {
+        strip = static_cast<uint16_t*>(heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+    }
+    if (strips_[0] == nullptr || strips_[1] == nullptr) {
+        ESP_LOGW(TAG, "No memory to draw directly; the eye goes through LVGL");
+        for (auto& strip : strips_) {
+            heap_caps_free(strip);
+            strip = nullptr;
+        }
+        return;
+    }
+    panel_io_ = io;
+    nop_command_ = nop_command;
+    panel_ = panel;
+}
+
+// Whether any bar or popup is showing above the eye.
+bool HalEye::CoveredByText() const {
+    lv_obj_t* parent = lv_obj_get_parent(image_);
+    const uint32_t count = lv_obj_get_child_count(parent);
+    for (uint32_t i = static_cast<uint32_t>(lv_obj_get_index(image_)) + 1; i < count; i++) {
+        if (!lv_obj_has_flag(lv_obj_get_child(parent, static_cast<int32_t>(i)), LV_OBJ_FLAG_HIDDEN)) return true;
+    }
+    return false;
+}
+
+// Draw the whole screen strip by strip. The panel driver finishes sending one strip
+// before it accepts the next, so when a send returns the other strip is free again.
+void HalEye::SendStrips(int pattern, bool dark) {
+    const Layout at = LayoutFor(true);
+    int which = 0;
+    for (int y = 0; y < size_; y += kStripRows, which ^= 1) {
+        const int rows = std::min(kStripRows, size_ - y);
+        uint16_t* strip = strips_[which];
+        if (dark) memset(strip, 0, static_cast<size_t>(size_) * rows * sizeof(uint16_t));
+        for (int i = 0; i < rows && !dark; i++) {
+            uint16_t* row = strip + static_cast<size_t>(i) * size_;
+            if (pattern == kPatEye) {
+                PaintRow(y + i, row, at, true);
+            } else {
+                for (int x = 0; x < size_; x++) {
+                    row[x] = __builtin_bswap16(PatternPixel(pattern, size_ - 1 - (y + i), x));
+                }
+            }
+        }
+        esp_lcd_panel_draw_bitmap(panel_, 0, y, size_, y + rows, strip);
+    }
+    // Leave nothing in flight: LVGL shares the bus and must not see our transfer finish.
+    esp_lcd_panel_io_tx_param(panel_io_, nop_command_, nullptr, 0);
+}
+
+void HalEye::Present(int pattern) {
+    if (pattern == kPatEye) BuildColors(direct_);
+    if (direct_) {
+        SendStrips(pattern, false);
+        return;
+    }
+    const Layout at = LayoutFor(false);
     for (int y = 0; y < size_; y++) {
         uint16_t* row = frame_ + static_cast<size_t>(y) * size_;
-        for (int x = 0; x < size_; x++) {
-            uint16_t color = 0;
-            switch (pattern) {
-            case kPatWhite: color = 0xFFFF; break;
-            case kPatRed:   color = Rgb565(255, 0, 0); break;
-            case kPatGreen: color = Rgb565(0, 255, 0); break;
-            case kPatBlue:  color = Rgb565(0, 0, 255); break;
-            case kPatBars:  color = bars[x * 8 / size_]; break;
-            case kPatRamp: {
-                const int v = x * 255 / (size_ - 1);
-                color = (y < size_ / 2) ? Rgb565(v, v, v) : Rgb565(v, 0, 0);
-                break;
-            }
-            case kPatGrid:
-                if (x % 40 == 0 || y % 40 == 0 || x == y || x == size_ - 1 - y) color = 0xFFFF;
-                break;
-            case kPatScroll:
-                if ((y - scroll_y + size_) % size_ < 24) color = 0xFFFF;
-                else if ((x / 60) & 1) color = Rgb565(60, 0, 0);
-                break;
-            default: break;
-            }
-            row[x] = color;
+        if (pattern == kPatEye) {
+            PaintRow(y, row, at, false);
+        } else {
+            for (int x = 0; x < size_; x++) row[x] = PatternPixel(pattern, x, y);
         }
     }
+    lv_obj_invalidate(image_);
+}
+
+void HalEye::PresentDark() {
+    if (direct_) {
+        SendStrips(kPatEye, true);
+        return;
+    }
+    memset(frame_, 0, static_cast<size_t>(size_) * size_ * sizeof(uint16_t));
+    lv_obj_invalidate(image_);
 }
 
 // Fade out once nothing has been seen, heard or done for a while, and back in as
@@ -662,8 +737,7 @@ bool HalEye::UpdateSleep(uint32_t real_now, uint32_t step, bool busy) {
         return true;
     }
     if (!dark_painted_) {
-        memset(frame_, 0, static_cast<size_t>(size_) * size_ * sizeof(uint16_t));
-        lv_obj_invalidate(image_);
+        PresentDark();
         dark_painted_ = true;
     }
     return false;
@@ -673,6 +747,15 @@ void HalEye::Update() {
     if (frame_ == nullptr || image_ == nullptr || lv_obj_has_flag(image_, LV_OBJ_FLAG_HIDDEN)) {
         return;
     }
+    const bool direct = panel_ != nullptr && !CoveredByText();
+    if (direct_.exchange(direct) != direct) {
+        // Text came or went. LVGL's copy of the eye is out of date either way: blank it, so
+        // a stray LVGL redraw cannot flash an old frame, and have the screen drawn afresh.
+        memset(frame_, 0, static_cast<size_t>(size_) * size_ * sizeof(uint16_t));
+        if (!direct) lv_obj_invalidate(lv_obj_get_parent(image_));
+        dark_painted_ = false;
+    }
+
     // Animation clock in whole milliseconds; phases are accumulated per frame so
     // they stay smooth however long the device has been up.
     const uint32_t real_now = NowMs();
@@ -694,8 +777,7 @@ void HalEye::Update() {
     frames_++;
     const int pattern = dbg_pattern_;
     if (pattern != kPatEye) {
-        PaintPattern(pattern);
-        lv_obj_invalidate(image_);
+        Present(pattern);
         return;
     }
     const int forced_state = dbg_state_, forced_emotion = dbg_emotion_;
@@ -716,6 +798,8 @@ void HalEye::Update() {
 
     UpdateExpression(now, state, emotion);
     BuildProfile(now, static_cast<float>(anim_step), state, emotion);
-    Paint();
-    lv_obj_invalidate(image_);
+    const int64_t start = esp_timer_get_time();
+    Present(kPatEye);
+    const uint32_t took = static_cast<uint32_t>(esp_timer_get_time() - start);
+    draw_us_ = draw_us_ == 0 ? took : (draw_us_ * 7 + took) / 8;
 }

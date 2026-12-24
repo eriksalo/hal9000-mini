@@ -45,6 +45,10 @@ The build writes three images to `out/`; copy them to `out/` on the PC that flas
 - **The eye link** (`board/hal_link.cc`): a standing connection to HAL for the eye, so the
   dashboard's Eye buttons work any time. It also listens for sound in the room. With nobody
   in view and nothing heard for five minutes the eye goes dark (`EYE_BLANK_SECS` on HAL).
+- **Direct drawing**: with no text on screen the eye goes straight to the panel, already turned,
+  at about 12 frames a second. With text showing (setup, errors, the start-up hint) it goes
+  through LVGL at about 4. The stock idle clock is hidden for that reason, and because it
+  would stay lit when the eye goes dark. Live figures: `GET /api/hal/eye` on HAL.
 - **The eye** (`board/hal_eye.cc`): HAL's lens, drawn procedurally into a full-screen image and
   driven by the `hal_eye` messages headless HAL sends to firmware that announces
   `features.hal_eye`. It replaces the stock emoji face. A port of the big HAL's display

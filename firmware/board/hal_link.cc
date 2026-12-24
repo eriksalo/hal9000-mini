@@ -67,14 +67,15 @@ void HandleData(const char* data, size_t len) {
 
 std::string Report(uint32_t elapsed_ms) {
     const HalEye::Stats stats = g_eye.load()->TakeStats();
-    char text[256];
+    char text[320];
     snprintf(text, sizeof(text),
              "{\"fps\":%.1f,\"blinks\":%u,\"flicks\":%u,\"asleep\":%s,\"heard_s\":%u,\"seen_s\":%u,"
-             "\"rms\":%d,\"floor\":%d,\"heap\":%u,\"heap_min\":%u,\"heap_block\":%u}",
+             "\"direct\":%s,\"draw_ms\":%.1f,\"rms\":%d,\"floor\":%d,\"heap\":%u,\"heap_min\":%u,\"heap_block\":%u}",
              stats.frames * 1000.0f / static_cast<float>(std::max<uint32_t>(elapsed_ms, 1)),
              static_cast<unsigned>(stats.blinks), static_cast<unsigned>(stats.flickers),
              stats.asleep ? "true" : "false", static_cast<unsigned>(stats.heard_ms_ago / 1000),
-             static_cast<unsigned>(stats.seen_ms_ago / 1000), g_peak.exchange(0), g_floor.load(),
+             static_cast<unsigned>(stats.seen_ms_ago / 1000),
+             stats.direct ? "true" : "false", stats.draw_us / 1000.0f, g_peak.exchange(0), g_floor.load(),
              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
              static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)),
              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));

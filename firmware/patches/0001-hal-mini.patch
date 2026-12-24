@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 1df7625..407ac58 100644
+index 1df7625..b82f5fb 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -9,5 +9,5 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
@@ -7,7 +7,7 @@ index 1df7625..407ac58 100644
  idf_build_set_property(MINIMAL_BUILD ON)
  
 -set(PROJECT_VER "2.6.0")
-+set(PROJECT_VER "2.7.0")
++set(PROJECT_VER "2.7.2")
  project(xiaozhi)
 diff --git a/main/application.cc b/main/application.cc
 index 06e9904..f5e3871 100644
@@ -55,7 +55,7 @@ index 2aeb7cc..3d0b186 100644
                  continue;
              }
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc
-index ab96681..4e5f589 100644
+index ab96681..c331a48 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.75/esp32-s3-touch-amoled-1.75.cc
 @@ -18,6 +18,11 @@
@@ -70,7 +70,7 @@ index ab96681..4e5f589 100644
  
  #include <esp_lcd_touch_cst9217.h>
  #include <esp_lvgl_port.h>
-@@ -112,14 +117,120 @@ public:
+@@ -112,14 +117,124 @@ public:
      }
  
      virtual void SetupUI() override {
@@ -116,6 +116,7 @@ index ab96681..4e5f589 100644
 +        // make it light on a dark backing whatever the theme says.
 +        if (hal_eye_.Create(lv_screen_active(), LV_HOR_RES)) {
 +            lv_obj_move_to_index(hal_eye_.object(), 1);
++            hal_eye_.EnableDirect(panel_io_, panel_, LCD_OPCODE_WRITE_CMD << 24);  // command 0x00: NOP
 +            if (emoji_box_ != nullptr) {
 +                lv_obj_add_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN);
 +            }
@@ -165,7 +166,10 @@ index ab96681..4e5f589 100644
 +        if (!hal_eye_ready_ || status == nullptr) {
 +            return;
 +        }
-+        const bool everyday = strcmp(status, Lang::Strings::STANDBY) == 0 ||
++        // The stock firmware shows the time (HH:MM) as its idle status. On the eye it
++        // would stay lit after the eye goes dark, and slow every frame down.
++        const bool clock = strlen(status) == 5 && status[2] == ':';
++        const bool everyday = clock || strcmp(status, Lang::Strings::STANDBY) == 0 ||
 +                              strcmp(status, Lang::Strings::LISTENING) == 0 ||
 +                              strcmp(status, Lang::Strings::SPEAKING) == 0;
 +        if (strcmp(status, Lang::Strings::STANDBY) == 0) {
@@ -193,7 +197,7 @@ index ab96681..4e5f589 100644
  };
  
  class CustomBacklight : public Backlight {
-@@ -159,8 +270,9 @@ private:
+@@ -159,8 +274,9 @@ private:
          power_save_timer_->OnExitSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness(); });

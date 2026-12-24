@@ -20,6 +20,8 @@
 #include <cstdint>
 
 #include <cJSON.h>
+#include <esp_lcd_panel_io.h>
+#include <esp_lcd_panel_ops.h>
 #include <lvgl.h>
 
 class HalEye {
@@ -27,6 +29,12 @@ public:
     // Create the eye as a child of `parent`, `size` pixels square. LVGL lock held.
     bool Create(lv_obj_t* parent, int size);
     lv_obj_t* object() const { return image_; }
+
+    // Let the eye draw straight to the panel whenever nothing is on top of it, already
+    // turned a quarter counter-clockwise like the display (LV_DISPLAY_ROTATION_90).
+    // Several times faster than going through LVGL. `nop_command` is a command that
+    // does nothing: sending it waits for the pixels before it. LVGL lock held.
+    void EnableDirect(esp_lcd_panel_io_handle_t io, esp_lcd_panel_handle_t panel, int nop_command);
 
     // Apply one message payload (JSON text). Safe from any task.
     void HandleMessage(const char* json);
@@ -39,6 +47,8 @@ public:
         uint32_t blinks, flickers;
         uint32_t heard_ms_ago, seen_ms_ago;
         bool asleep;
+        bool direct;
+        uint32_t draw_us;  // drawing one frame, average
     };
     Stats TakeStats();
 
@@ -57,8 +67,20 @@ private:
     void Update();
     void UpdateExpression(uint32_t now, State state, Emotion emotion);
     void BuildProfile(uint32_t now, float dt, State state, Emotion emotion);
-    void Paint();
-    void PaintPattern(int pattern);
+    // Where the moving parts are, in the coordinates of whatever is being drawn into.
+    struct Layout {
+        int outer_x, outer_y, inner_x, inner_y, glint_x, glint_y;
+    };
+    static constexpr int kStripRows = 10;  // even: the panel only takes even rows
+
+    Layout LayoutFor(bool turned) const;
+    void BuildColors(bool swapped);
+    void PaintRow(int y, uint16_t* row, const Layout& at, bool swapped) const;
+    uint16_t PatternPixel(int pattern, int x, int y) const;
+    void Present(int pattern);
+    void PresentDark();
+    void SendStrips(int pattern, bool dark);
+    bool CoveredByText() const;
     void ApplyDebug(const cJSON* debug);
     bool UpdateSleep(uint32_t real_now, uint32_t step, bool busy);
     static uint32_t Clock();
@@ -75,6 +97,16 @@ private:
     lv_image_dsc_t image_dsc_ = {};
     uint16_t* frame_ = nullptr;   // size_ * size_, RGB565
     uint8_t* distance_ = nullptr; // quadrant LUT, kQuadrant^2
+
+    // Direct drawing: two strips, one being drawn while the other is sent.
+    esp_lcd_panel_io_handle_t panel_io_ = nullptr;
+    esp_lcd_panel_handle_t panel_ = nullptr;
+    int nop_command_ = 0;
+    uint16_t* strips_[2] = {};
+    std::atomic<bool> direct_{false};
+    std::atomic<uint32_t> draw_us_{0};
+    // This frame's colors by dither level and distance, so a pixel is one lookup.
+    uint16_t colors_[16][256] = {};
 
     static constexpr int kQuadrant = 256;
     static constexpr int kInner = 48;
