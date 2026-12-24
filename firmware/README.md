@@ -50,3 +50,15 @@ The build writes three images to `out/`; copy them to `out/` on the PC that flas
   shown, laid out to fit the round panel. No subtitles.
 - **Wake word**: the phrase "hello hal", recognized on the device by ESP-SR MultiNet
   (`HAL_WAKE_PHRASE`, `HAL_WAKE_THRESHOLD`; `HAL_WAKE_WORD=hiesp` goes back to "Hi, ESP").
+
+## Update over the network
+
+Raise `PROJECT_VER` in the patch, build, and copy `out/hal-mini-app.bin` to
+`data/firmware/hal-mini.bin` on the HAL host. The mini installs it at its next boot.
+This updates the app only; use `flash.ps1` when the assets change too.
+
+## Screen orientation
+
+The picture is turned 90 degrees counter-clockwise for the case, by
+`lv_display_set_rotation` in the board file's `SetupUI`. The CO5300 cannot swap its axes,
+so LVGL rotates in software.

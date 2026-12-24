@@ -9,6 +9,7 @@
 #   hal-mini-app.bin      <- build/xiaozhi.bin            @ 0x20000
 #   hal-mini-assets.bin   <- build/generated_assets.bin   @ 0x800000
 #   hal-mini-<commit>.bin <- build/merged-binary.bin      @ 0x0  (-Full)
+#   blank otadata                                       @ 0xd000
 # If the board does not enter download mode by itself: hold BOOT, tap PWR/RESET.
 param(
     [string]$Port,
@@ -33,7 +34,11 @@ if ($Full) {
     $app = Join-Path $out 'hal-mini-app.bin'
     $assets = Join-Path $out 'hal-mini-assets.bin'
     foreach ($file in $app, $assets) { if (-not (Test-Path $file)) { throw "Missing $file" } }
-    $parts = @('0x20000', $app, '0x800000', $assets)
+    # After an update over the network the board may boot from its second app slot. Blank
+    # otadata sends it back to the first, where this script writes.
+    $blank = Join-Path ([IO.Path]::GetTempPath()) 'hal-mini-otadata.bin'
+    [IO.File]::WriteAllBytes($blank, [byte[]](,0xFF * 0x2000))
+    $parts = @('0xd000', $blank, '0x20000', $app, '0x800000', $assets)
 }
 $python = Join-Path $env:USERPROFILE '.platformio\penv\Scripts\python.exe'
 if (-not (Test-Path $python)) { throw "PlatformIO python not found at $python" }
